@@ -2894,6 +2894,238 @@ flatState=function(){
 paySnap();
 LSMAP=flatState();
 
+/* ================= v11 — تبويبات داخل الأمر · استيراد تلقائي · شاشة استثناءات ================= */
+
+/* ---------- خريطة العقد ← سنة القائمة (من ملف العميل: عقود وأسعار / شهادة العدادات) ---------- */
+const CONTRACT_YEAR={"4400014765":"2021","4400008652":"2021","4400023690":"2026"};
+function yearOfContract(c){const k=String(c||"").trim();return CONTRACT_YEAR[k]||""}
+
+/* ---------- التبويبات ---------- */
+const TABS=[["boq","المقايسة"],["meas","القياسات"],["docs","155"],["mats","المواد"],["cert","الشهادة"],["pay","المدفوعات"],["tools","أدوات"]];
+let TAB="boq";
+function tabOfCard(h){
+ if(/مسار البوابات/.test(h))return "always";
+ if(/بنود المقايسة|الدلاء|التواريخ|ملاحظات|هوية أمر العمل/.test(h))return "boq";
+ if(/نموذج حساب الكميات/.test(h))return "meas";
+ if(/حزمة 155/.test(h))return "docs";
+ if(/المواد/.test(h))return "mats";
+ if(/الشهادة|مسار التحصيل|إجراء ٣٠٠/.test(h))return "cert";
+ if(/المدفوعات/.test(h))return "pay";
+ return "tools";
+}
+function stripHtml(w){
+ const s=paySum(w),st=STAGES[w.stage]||["",""];
+ const nm=identified(w)?"":"غير مسجل";
+ return `<div class="strip" id="ordStrip">
+  <div class="si"><span>أمر العمل</span><b dir="ltr">${esc(w.woNo)||"—"}</b></div>
+  <div class="si"><span>النوع</span><b dir="ltr">${esc(w.type)||"—"}</b></div>
+  <div class="si"><span>العقد</span><b dir="ltr">${esc(w.contract)||"—"}</b></div>
+  <div class="si"><span>المعتمد</span><b>${s.cert===null?"—":fmt(s.cert)}</b></div>
+  <div class="si"><span>المدفوع</span><b>${s.rows?fmt(s.paid):"—"}</b></div>
+  <div class="si"><span>المتبقي</span><b class="${s.rem!==null&&s.rem<0?"neg":""}">${s.rem===null?"—":fmt(s.rem)}</b></div>
+  <div class="si"><span>المرحلة</span><b>${esc(st[0])}${nm?' <span class="tag rev">'+nm+'</span>':""}</b></div>
+ </div>`;
+}
+function tabBarHtml(w){
+ const ex=exceptionsFor(w).filter(e=>!ignored(e)&&e.k==="docs").length;
+ return `<div class="tabbar" id="ordTabs">${TABS.map(t=>{
+  const badge=(t[0]==="docs"&&ex)?` <i>${ex}</i>`:"";
+  return `<button class="tb ${TAB===t[0]?"on":""}" data-tab="${t[0]}">${t[1]}${badge}</button>`;
+ }).join("")}</div>`;
+}
+document.head.insertAdjacentHTML("beforeend",`<style>
+.strip{display:flex;gap:10px;flex-wrap:wrap;background:#123b5c;color:#fff;border-radius:10px;padding:8px 12px;margin:0 0 8px;position:sticky;top:0;z-index:5}
+.strip .si{display:flex;flex-direction:column;min-width:88px}
+.strip .si span{font-size:10px;opacity:.75}
+.strip .si b{font-size:14px;font-variant-numeric:tabular-nums}
+.strip .si b.neg{color:#ffc9c4}
+.strip .tag.rev{background:#b3261e;color:#fff;border-color:#b3261e;font-size:10px}
+.tabbar{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 8px;border-bottom:2px solid #dfe8f1;padding-bottom:0}
+.tabbar .tb{background:#f4f8fb;border:1px solid #d7e0e8;border-bottom:none;border-radius:8px 8px 0 0;padding:6px 12px;font-size:12.5px;color:#33475b}
+.tabbar .tb.on{background:#123b5c;border-color:#123b5c;color:#fff;font-weight:600}
+.tabbar .tb i{background:#b3261e;color:#fff;font-style:normal;border-radius:8px;padding:0 5px;font-size:10px;margin-inline-start:4px}
+</style>`);
+
+/* ---------- الاستثناءات ---------- */
+function ignKey(e){return [e.k,e.w,e.item||""].join("|")}
+function ignored(e){return (db.ign||[]).indexOf(ignKey(e))>=0}
+function ignoreExc(e){db.ign=db.ign||[];if(db.ign.indexOf(ignKey(e))<0)db.ign.push(ignKey(e));save();render()}
+function exceptionsFor(w){
+ const out=[],tag=woTag(w);
+ if(!(w.items||[]).length&&num(w.cert.amount)===null)return out;   /* أمر فارغ لا يُدرج استثناءات */
+ if(!String(w.contract||"").trim())out.push({k:"nocontract",w:w.id,wo:tag,msg:"الأمر بلا رقم عقد، فلا يمكن تحديد ملحق أسعار له."});
+ else if(!String(w.modelYear||"").trim())out.push({k:"noannex",w:w.id,wo:tag,msg:"العقد "+w.contract+" غير مربوط بقائمة أسعار معروفة (لا ملحق)."});
+ (w.items||[]).forEach(i=>{
+  const q=num(i.qty),pc=num(i.priceC),pn=num(i.priceCn);
+  if(q!==null&&pc===null&&pn===null)out.push({k:"noprice",w:w.id,item:i.id,wo:tag,msg:"بند "+i.code+" بلا سعر في أي قائمة."});
+  const an=annexOf(i.code);
+  if(an&&pc!==null&&Math.abs(pc-an[0])>1e-6)out.push({k:"price",w:w.id,item:i.id,wo:tag,msg:"سعر البند "+i.code+" = "+pc+" ويخالف ملحق العقد = "+an[0]+"."});
+  const sq=num(i.srcQty);
+  if(sq!==null&&q!==null&&Math.abs(sq-q)>1e-6)out.push({k:"qty",w:w.id,item:i.id,wo:tag,msg:"كمية البند "+i.code+" المحسوبة "+q+" تخالف كمية الملف "+sq+"."});
+ });
+ const hasQty=(w.items||[]).some(i=>num(i.qty)!==null&&num(i.qty)>0);
+ const miss=hasQty?docsRemaining(w).length:0;
+ if(miss)out.push({k:"docs",w:w.id,wo:tag,msg:miss+" بندًا في حزمة 155 لم يُغلق."});
+ return out;
+}
+function allExceptions(){
+ const out=[];
+ (db.wos||[]).forEach(w=>{exceptionsFor(w).forEach(e=>{if(!ignored(e))out.push(e)})});
+ return out;
+}
+function fixExc(e){
+ const w=db.wos.find(x=>x.id===e.w);if(!w)return;
+ if(e.k==="noprice"||e.k==="price"){
+  const it=(w.items||[]).find(i=>i.id===e.item);
+  if(it){const an=annexOf(it.code);
+   if(an){it.priceC=an[0];it.priceCn=an[1];it.psrc="ملحق عقد 252042997 (جدة)"}
+   else{const p=priceOf(w,it.code);if(p.c!==null)it.priceC=p.c;if(p.cn!==null)it.priceCn=p.cn;if(p.src)it.psrc=p.src}
+   logit(w,"تسعير البند "+String(it.code||"")+" من الشاشة");}
+ }
+ save();render();
+}
+function renderReview(){
+ const all=allExceptions();
+ const bulk=all.filter(e=>e.k==="nocontract"||e.k==="noannex");
+ const lines=all.filter(e=>!(e.k==="nocontract"||e.k==="noannex"));
+ const BULK={nocontract:"أمر عمل بلا رقم عقد (لا ملحق أسعار)",noannex:"عقد غير مربوط بقائمة أسعار معروفة"};
+ const bk={};bulk.forEach(e=>bk[e.k]=(bk[e.k]||0)+1);
+ const kinds=[["noprice","بلا سعر"],["price","سعر يخالف الملحق"],["qty","كمية تخالف الملف"],["docs","155 ناقص"]];
+ $("#main").innerHTML=`<div class="card"><h2>مراجعة الاستثناءات</h2>
+  <div class="note">لا يظهر هنا إلا ما يحتاج قرارًا: ${lines.length} بندًا و${bulk.length} أمرًا. الصفوف السليمة لا تُعرض.</div>
+  <div class="row">${kinds.map(g=>{const n=lines.filter(e=>e.k===g[0]).length;return n?`<span class="tag">${g[1]}: ${n}</span>`:""}).join("")}
+   <button id="rvOrders">أوامر العمل</button></div>
+  <div style="overflow:auto"><table class="mtab" id="rvTab"><thead><tr><th>أمر العمل</th><th>الاستثناء</th><th>الإجراء</th></tr></thead><tbody>
+  ${Object.keys(bk).map(k=>`<tr class="bulk"><td>${bk[k]} أمر</td><td>${BULK[k]}</td>
+    <td style="white-space:nowrap"><button data-bulk="${k}" style="font-size:11px;padding:2px 8px">افتح القائمة</button>
+    <button data-bulkign="${k}" style="font-size:11px;padding:2px 8px">تجاهل الكل</button></td></tr>`).join("")}
+  ${lines.length?lines.map((e,i)=>`<tr><td dir="ltr" style="white-space:nowrap">${esc(e.wo)}</td><td>${esc(e.msg)}</td>
+   <td style="white-space:nowrap">${e.k==="noprice"||e.k==="price"?`<button class="pri" data-fix="${i}" style="font-size:11px;padding:2px 8px">سعّر من الملحق</button> `:""}
+    <button data-open="${e.w}" data-opentab="${e.k==="docs"?"docs":e.k==="qty"?"meas":"boq"}" style="font-size:11px;padding:2px 8px">افتح</button>
+    <button data-ign="${i}" style="font-size:11px;padding:2px 8px">تجاهل</button></td></tr>`).join("")
+   :(bulk.length?"":`<tr><td colspan="3" class="empty">لا استثناءات. كل الصفوف سليمة.</td></tr>`)}
+  </tbody></table></div></div>`;
+ const ro=$("#rvOrders");if(ro)ro.onclick=()=>{VIEW="list";render()};
+ document.querySelectorAll("[data-fix]").forEach(b=>b.onclick=()=>fixExc(lines[+b.dataset.fix]));
+ document.querySelectorAll("[data-ign]").forEach(b=>b.onclick=()=>ignoreExc(lines[+b.dataset.ign]));
+ document.querySelectorAll("[data-opentab]").forEach(b=>b.onclick=()=>{cur=b.dataset.open;TAB=b.dataset.opentab;VIEW="wo";render();window.scrollTo(0,0)});
+ document.querySelectorAll("[data-bulk]").forEach(b=>b.onclick=()=>{VIEW="list";render()});
+ document.querySelectorAll("[data-bulkign]").forEach(b=>b.onclick=()=>{const k=b.dataset.bulkign;
+  (db.wos||[]).forEach(w=>exceptionsFor(w).forEach(e=>{if(e.k===k&&!ignored(e)){db.ign=db.ign||[];db.ign.push(ignKey(e))}}));
+  save();render()});
+}
+
+/* ---------- الاستيراد التلقائي ---------- */
+function autoFillFromRec(r,w){
+ const set=(k,v,auto)=>{if(v!==undefined&&v!==null&&String(v).trim()!==""&&String(w[k]||"").trim()===""){w[k]=String(v).trim();w.auto=w.auto||{};w.auto[k]=auto||1;return true}return false};
+ set("woNo",r.wo);set("type",r.type);set("supervisor",r.cons);set("region",r.branch);
+ if(String(r.assign||"").trim()&&!String(w.dAssign||"").trim()){w.dAssign=r.assign;w.auto=w.auto||{};w.auto.dAssign=1}
+ if(!String(w.admin||"").trim()){
+  const br=String(r.branch||"").replace(/ة$/,"ه").trim();
+  const hit=ADMINS.find(a=>a.replace(/ة$/,"ه").trim()===br);
+  if(hit){w.admin=hit;w.auto=w.auto||{};w.auto.admin=1}
+ }
+ if(!String(w.modelYear||"").trim()){
+  const y=yearOfContract(w.contract);
+  if(y&&PRICES[y]){w.modelYear=y;w.auto=w.auto||{};w.auto.modelYear=1}
+ }
+ if(!w.cert)w.cert={};
+ if(num(r.cert)!==null&&num(w.cert.amount)===null){w.cert.amount=String(num(r.cert));w.auto=w.auto||{};w.auto["cert.amount"]=1}
+}
+function impAutoApply(){
+ const c=impCounts(),recs=c.recs||[];
+ let added=0,upd=0,newOrders=0;
+ recs.forEach(r=>{
+  if(!r.wo||!r.type)return;
+  const e=db.reg.find(x=>String(x.wo).trim()===r.wo&&String(x.type).trim()===r.type);
+  if(e){Object.assign(e,{branch:r.branch,cons:r.cons,status:r.status,deliv:r.deliv,cert:r.cert,assign:r.assign,link:r.link,src:"استيراد"});upd++}
+  else{db.reg.push({wo:r.wo,type:r.type,branch:r.branch,cons:r.cons,status:r.status,deliv:r.deliv,cert:r.cert,assign:r.assign,link:r.link,src:"استيراد"});added++}
+  let w=db.wos.find(x=>String(x.woNo).trim()===r.wo&&String(x.type).trim()===r.type);
+  if(!w){
+   if(num(r.cert)===null)return;            /* سطر سجل بلا قيمة معتمدة: يبقى في السجل ولا يُنشئ أمر عمل فارغًا */
+   w=newWO();db.wos.unshift(w);newOrders++;
+  }
+  autoFillFromRec(r,w);
+ });
+ save();
+ IMPMSG=`استُورد ${recs.length} سطرًا: ${added} جديدًا في السجل و${upd} محدثًا، و${newOrders} أمر عمل جديد.`;
+ IMP=null;
+ TAB="boq";
+ VIEW="review";
+ render();
+}
+
+/* ---------- شاشة الأمر: شريط + تبويبات ---------- */
+const RENDER_V10=render;
+render=function(){
+ if(VIEW==="review"){renderReview();paintRole();paintV9();paintV10();paintV11();return}
+ RENDER_V10();
+ paintV10();paintV11();
+ if(VIEW!=="wo")return;
+ const w=wo();if(!w)return;
+ const main=$("#main");if(!main)return;
+ const cards=[].slice.call(main.querySelectorAll(".card"));
+ let tracker=null;
+ cards.forEach(c=>{
+  const h=(c.querySelector("h2")||{}).textContent||"";
+  const t=tabOfCard(h);
+  if(t==="always"){tracker=c;return}
+  c.dataset.tab=t;
+  c.style.display=(t===TAB)?"":"none";
+ });
+ main.insertAdjacentHTML("afterbegin",stripHtml(w)+tabBarHtml(w));
+ if(tracker&&tracker.parentNode===main){
+  const strip=main.querySelector("#ordStrip");
+  main.insertBefore(tracker,strip.nextSibling);
+ }
+ const tb=main.querySelector("#ordTabs");
+ if(tb)tb.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{TAB=b.dataset.tab;const y=window.scrollY;render();window.scrollTo(0,y)});
+ /* الحقول المشتقة للقراءة فقط حتى يعدّلها */
+ const au=w.auto||{};
+ Object.keys(au).forEach(k=>{
+  if(k.indexOf(".")>=0)return;
+  const el=main.querySelector('[data-f="'+k+'"]');
+  if(!el)return;
+  el.readOnly=true;el.classList.add("autoF");
+  const b=document.createElement("button");
+  b.textContent="تعديل";b.className="unlock";b.style.cssText="font-size:10px;padding:1px 6px;margin-top:2px";
+  b.onclick=()=>{delete w.auto[k];save();render()};
+  el.parentNode.appendChild(b);
+ });
+};
+
+/* ---------- بطاقة الاستيراد: إفلات واحد، بلا خطوات ---------- */
+impCardHtml=function(){
+ return `<div class="card" id="impCard"><h2>استيراد ملف (تلقائي)</h2>
+  <div class="note">أفلِت ملف Excel أو CSV. يُقرأ ويُملأ كل شيء تلقائيًا: السجل، وأوامر العمل، والحقول، والبنود، ثم تُفتح شاشة الاستثناءات وحدها. لا خطوات ولا أسئلة.</div>
+  <div id="impDrop" class="drop">أفلِت الملف هنا أو اضغط للاختيار</div>
+  <input type="file" id="impIn" accept=".xlsx,.xlsm,.csv" style="display:none">
+  <div id="impMsg" class="note">${esc(IMPMSG||"")}</div></div>`;
+};
+
+/* ---------- استيراد بلا تأكيد ---------- */
+const IMPLOAD11=impLoad;
+impLoad=async function(f){
+ await IMPLOAD11(f);
+ if(IMP&&IMP.table&&!IMP.ERR){try{impAutoApply()}catch(e){IMPMSG="تعذّر الإكمال التلقائي: "+e.message;IMP=null;render()}}
+};
+document.head.insertAdjacentHTML("beforeend",`<style>
+.mtab tr.bulk td{background:#fff8e6;font-weight:600}
+.autoF{background:#f1f5f9!important;color:#123b5c;border-style:dashed!important}
+.unlock{display:block}
+</style>`);
+
+/* ---------- زر الاستثناءات في الهيدر ---------- */
+(function(){
+ const row=document.querySelector("header .row");
+ if(row)row.insertAdjacentHTML("beforeend",'<button id="bRev">الاستثناءات</button>');
+ const b=$("#bRev");if(b)b.onclick=()=>{VIEW=VIEW==="review"?"wo":"review";render();window.scrollTo(0,0)};
+})();
+function paintV11(){const b=$("#bRev");if(b)b.className=VIEW==="review"?"pri":""}
+
+/* ---------- الإقلاع ---------- */
+TAB="boq";
+
 </script>
 </body>
 </html>
