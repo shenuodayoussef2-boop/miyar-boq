@@ -3261,6 +3261,123 @@ render=function(){
  }
 };
 
+/* ================= v13 — شاشة أمر بحد أدنى ================= */
+document.head.insertAdjacentHTML("beforeend",`<style>
+#hMenu{position:absolute;background:#fff;border:1px solid #c9d6e2;border-radius:8px;box-shadow:0 8px 22px rgba(0,0,0,.2);z-index:60;min-width:190px;display:none;padding:2px 0}
+#hMenu.open{display:block}
+#hMenu button{display:block;width:100%;text-align:right;background:#fff;border:0;border-bottom:1px solid #eef2f6;padding:8px 13px;font-size:12.5px;color:#123b5c;border-radius:0;font-weight:400}
+#hMenu button:hover{background:#f1f6fa}
+.idline{display:flex;align-items:center;gap:10px;font-size:13px;color:#123b5c;padding:2px 0}
+.idline b{font-weight:600}
+.idline .lnk{background:none;border:0;color:#1b6ca8;font-size:11.5px;text-decoration:underline;padding:0 4px;cursor:pointer}
+.onetot{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:#123b5c;background:#eef5fa;border:1px solid #d3e2ee;border-radius:8px;padding:8px 12px;margin:8px 0 0}
+.onetot b{font-variant-numeric:tabular-nums;font-size:14px}
+</style>`);
+
+const RENDER_V13=render;
+render=function(){
+ RENDER_V13();
+ if(VIEW!=="wo")return;
+ const w=wo();if(!w)return;
+ const main=$("#main");if(!main)return;
+
+ /* ---------- ١ الهيدر: ثلاث نوابض + المزيد ---------- */
+ const hdr=document.querySelector("header .row");
+ if(hdr&&!hdr.querySelector("#bMore")){
+  hdr.insertAdjacentHTML("beforeend",'<button id="bMore">المزيد ⋯</button><div id="hMenu"></div>');
+  const HIDE=["bNew","bCsv","bPrint","bOff","bDash","bAlerts","bLog","bRev","bLock"];
+  const ITEMS=[["bNew","+ أمر عمل جديد"],["bCsv","تصدير Excel / CSV"],["bPrint","طباعة / PDF"],["bOff","النموذج الرسمي (Excel)"],["bDash","لوحة التحكم"],["bAlerts","تنبيهات"],["bLog","سجل التعديلات"],["bRev","الاستثناءات"],["bLock","قفل الشاشة"]];
+  const menu=hdr.querySelector("#hMenu"),mb=hdr.querySelector("#bMore");
+  menu.innerHTML=ITEMS.map(x=>`<button data-go="${x[0]}">${x[1]}</button>`).join("");
+  menu.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>{const t=document.getElementById(b.dataset.go);menu.classList.remove("open");if(t)t.click()});
+  mb.onclick=ev=>{ev.stopPropagation();const r=mb.getBoundingClientRect();menu.style.top=(r.bottom+4)+"px";menu.style.left=Math.max(8,r.right-190)+"px";menu.classList.toggle("open")};
+  document.addEventListener("click",ev=>{if(!menu.contains(ev.target)&&ev.target!==mb)menu.classList.remove("open")});
+ }
+ ["bNew","bCsv","bPrint","bOff","bDash","bAlerts","bLog","bRev","bLock"].forEach(id=>{const b=document.getElementById(id);if(b)b.style.display="none"});
+ const bl=document.getElementById("bList");if(bl)bl.textContent="الأوامر";
+ const bs=document.getElementById("bSet");if(bs)bs.textContent="الإعدادات";
+ const bp=document.getElementById("bPay");if(bp)bp.textContent="المدفوعات";
+ const mb2=document.getElementById("bMore");
+ [bl,bp,bs,mb2].forEach(x=>{if(x&&x.parentNode)hdr.appendChild(x)});
+
+ /* ---------- ٢ بطاقة الأمر: سطر نصي + تعديل ---------- */
+ const idc=cardByText(main,"هوية أمر العمل");
+ if(idc&&!idc.querySelector(".idline")){
+  const parts=[w.type,w.admin,w.modelYear,w.region].map(x=>String(x||"").trim()).filter(Boolean);
+  const txt=parts.length?parts.map(esc).join(" · "):"بيانات الأمر ناقصة";
+  const line=document.createElement("div");
+  line.className="idline";
+  line.innerHTML=`<b>${txt}</b><button class="lnk" id="idEdit">تعديل</button>`;
+  const gh=idc.querySelector("h2");if(gh)gh.style.display="none";
+  const grid=idc.querySelector(".grid");if(grid)grid.style.display="none";
+  [].slice.call(idc.querySelectorAll(".note")).forEach(n=>n.style.display="none");
+  [].slice.call(idc.querySelectorAll(".row")).forEach(r=>r.style.display="none");
+  idc.style.padding="8px 12px";
+  idc.insertBefore(line,idc.firstChild);
+  line.querySelector("#idEdit").onclick=()=>{
+   const on=grid&&grid.style.display==="none";
+   if(grid)grid.style.display=on?"":"none";
+   [].slice.call(idc.querySelectorAll(".note")).forEach(n=>n.style.display=on?"":"none");
+   [].slice.call(idc.querySelectorAll(".row")).forEach(r=>r.style.display=on?"":"none");
+   line.querySelector("#idEdit").textContent=on?"إخفاء":"تعديل";
+  };
+ }
+
+ /* ---------- ٣ البوابات: بطاقة كاملة خلف «الخطوات» ---------- */
+ const gates=cardByText(main,"مسار البوابات");
+ if(gates)gates.style.display="none";
+
+ /* ---------- ٤ البنود: الجدول + سطر إجمالي واحد ---------- */
+ const it=$("#tItems");
+ if(it){
+  const ic=it.closest(".card")||it.parentElement.parentElement;
+  const ih=ic.querySelector("h2");if(ih)ih.style.display="none";
+  const addrow=ic.querySelector(".row.noprint");if(addrow)addrow.style.display="none";
+  let block=$("#tSub");
+  while(block&&!block.contains($("#tFin")))block=block.parentElement;
+  if(block&&block!==ic)block.style.display="none";
+  if(!ic.querySelector(".onetot")){
+   const t=document.createElement("div");
+   t.className="onetot";
+   t.innerHTML=`<span>إجمالي المقاول <b id="v12Sub">${esc($("#tSub")?$("#tSub").textContent:"—")}</b></span>
+    <span>إجمالي الاستشاري <b id="v12SubCn">${esc($("#tSubCn")?$("#tSubCn").textContent:"—")}</b></span>`;
+   (addrow||it).parentNode.insertBefore(t,(addrow?addrow:it).nextSibling);
+  }
+ }
+
+ /* ---------- ٥ الملاحظات والسجل: خلف «⋯» ---------- */
+ const nc=cardByText(main,"ملاحظات وسجل");
+ if(nc)nc.style.display="none";
+
+ /* ---------- ٦ قائمة ⋯ ---------- */
+ const menu=main.querySelector("#ordMenu");
+ if(menu&&!menu.querySelector("#mSum")){
+  menu.insertAdjacentHTML("beforeend",`<button id="mSum">الملخص المالي</button><button id="mNotes">الملاحظات والسجل</button><button id="mAddItem">+ بند يدوي</button><button id="mRefill">إعادة جلب الأسعار</button>`);
+  menu.querySelector("#mSum").onclick=()=>{
+   const b=$("#tSub");let blk=b;while(blk&&!blk.contains($("#tFin")))blk=blk.parentElement;
+   if(blk){blk.style.display="";blk.scrollIntoView({block:"center"})}};
+  menu.querySelector("#mNotes").onclick=()=>{const c=cardByText($("#main"),"ملاحظات وسجل");if(c){c.style.display="";c.scrollIntoView({block:"center"})}};
+  menu.querySelector("#mAddItem").onclick=()=>{const b=$("#bAddItem");if(b&&!b.disabled)b.click()};
+  menu.querySelector("#mRefill").onclick=()=>{const b=$("#bRefill");if(b)b.click()};
+ }
+ if(menu){
+  const ms=menu.querySelector("#mSteps");
+  if(ms)ms.onclick=()=>{const g=cardByText($("#main"),"مسار البوابات");if(!g)return;
+   g.style.display="";const tr=g.querySelector(".tracker");if(tr)tr.style.display="";
+   const act=g.querySelector(".row.noprint");if(act)act.style.display="";
+   g.scrollIntoView({block:"center"})};
+ }
+};
+
+/* تحديث سطر الإجمالي مع أي تعديل */
+const LIVE_V13=liveTotals;
+liveTotals=function(w){
+ LIVE_V13(w);
+ const a=$("#tSub"),b=$("#tSubCn"),x=$("#v12Sub"),y=$("#v12SubCn");
+ if(x&&a)x.textContent=a.textContent;
+ if(y&&b)y.textContent=b.textContent;
+};
+
 </script>
 </body>
 </html>
