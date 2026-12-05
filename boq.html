@@ -2653,6 +2653,247 @@ render=function(){
 setObj();setSnap();
 LSMAP=flatState();
 
+/* ================= v10 — سجل المدفوعات لكل أمر عمل · كشف حساب · صفحة المدفوعات ================= */
+
+/* ---------- بيانات الدفعات ---------- */
+function paysOf(w){if(!w)return[];if(!Array.isArray(w.pays))w.pays=[];return w.pays}
+function paySum(w){
+ const cert=num((w.cert||{}).amount);
+ const rows=paysOf(w);
+ let paid=0,ok=0,bad=0,last="";
+ rows.forEach(p=>{
+  const a=num(p.amount);
+  if(a===null){bad++;return}
+  paid+=a;ok++;
+  if(String(p.date||"")>last)last=String(p.date||"");
+ });
+ const rem=cert===null?null:cert-paid;
+ const pct=(cert===null||cert===0||!rows.length)?null:(paid/cert)*100;
+ return {cert:cert,paid:rows.length?paid:0,ok:ok,bad:bad,rows:rows.length,rem:rem,pct:pct,last:last};
+}
+function payRowsSorted(w){
+ return paysOf(w).slice().sort((a,b)=>String(a.date||"")<String(b.date||"")?-1:1);
+}
+document.head.insertAdjacentHTML("beforeend",`<style>
+.pay-sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:8px 0}
+.pay-sum>div{background:#f4f8fb;border:1px solid #e2e8ee;border-radius:8px;padding:7px 10px}
+.pay-sum>div span{display:block;font-size:11px;color:#51606e}
+.pay-sum>div b{font-size:15px;font-variant-numeric:tabular-nums;color:#123b5c}
+.pay-sum>div.neg b{color:#7a1c15}
+.pay-sum>div.ok b{color:#1b4d2c}
+</style>`);
+
+/* ---------- بطاقة المدفوعات داخل أمر العمل ---------- */
+function payCardHtml(w){
+ const s=paySum(w),eng=ROLE==="eng",dis=eng?"disabled":"";
+ const rows=payRowsSorted(w);
+ return `<div class="card" id="payCard"><h2>المدفوعات (سجل الدفعات)</h2>
+  <div class="note">القيمة المعتمدة تُقرأ من قيمة الشهادة المحفوظة في هذا الأمر. المتبقي = المعتمد − المدفوع. الدفعة بلا مبلغ لا تُحسب ولا تُعتبر صفرًا، وتظهر بعلامة تنبيه.${eng?" الدور الحالي مهندس: العرض للقراءة فقط.":""}</div>
+  <div class="pay-sum" id="paySum">
+   <div><span>القيمة المعتمدة (الشهادة)</span><b>${s.cert===null?"—":fmt(s.cert)}</b></div>
+   <div class="ok"><span>المدفوع</span><b>${s.rows?fmt(s.paid):"—"}</b></div>
+   <div class="${s.rem!==null&&s.rem<0?"neg":""}"><span>المتبقي</span><b>${s.rem===null?"—":fmt(s.rem)}</b></div>
+   <div><span>نسبة المسدد</span><b>${s.pct===null?"—":fmt(s.pct)+"%"}</b></div>
+  </div>
+  ${s.rows===0?'<div class="note">لا مدفوعات مسجلة على هذا الأمر بعد.</div>':""}
+  ${s.bad?`<div class="note">${s.bad} دفعة بلا مبلغ صحيح ولم تدخل في المجموع.</div>`:""}
+  <div style="overflow:auto"><table class="mtab" id="payTab"><thead><tr>
+   <th>#</th><th>التاريخ</th><th>المبلغ</th><th>المرجع / ملاحظات</th><th>سجّلها</th><th></th></tr></thead><tbody>
+  ${rows.length?rows.map((p,n)=>`<tr data-p="${p.id}">
+   <td>${n+1}</td>
+   <td><input type="date" data-pk="date" value="${esc(p.date)}" ${dis}></td>
+   <td><input data-pk="amount" inputmode="decimal" value="${esc(p.amount)}" placeholder="فارغ" ${dis} style="min-width:110px"></td>
+   <td><input data-pk="ref" value="${esc(p.ref)}" placeholder="رقم الحوالة / ملاحظة" ${dis} style="min-width:220px"></td>
+   <td style="font-size:11px;color:#51606e;white-space:nowrap">${esc(p.who)||"—"}<br>${esc(p.ts)||""}</td>
+   <td>${eng?"":`<button class="bad" data-pdel="${p.id}" style="font-size:11px;padding:2px 8px">حذف</button>`}</td></tr>`).join(""):`<tr><td colspan="6" class="empty">لا دفعات. أضف أول دفعة بالزر أسفله.</td></tr>`}
+  </tbody></table></div>
+  <div class="row noprint"><button id="bAddPay" ${dis}>+ دفعة</button>
+   <button id="bPayStmt">طباعة كشف الحساب (A4)</button></div>
+ </div>`;
+}
+function paySumHtml(w){
+ const s=paySum(w);
+ return `<div><span>القيمة المعتمدة (الشهادة)</span><b>${s.cert===null?"—":fmt(s.cert)}</b></div>
+  <div class="ok"><span>المدفوع</span><b>${s.rows?fmt(s.paid):"—"}</b></div>
+  <div class="${s.rem!==null&&s.rem<0?"neg":""}"><span>المتبقي</span><b>${s.rem===null?"—":fmt(s.rem)}</b></div>
+  <div><span>نسبة المسدد</span><b>${s.pct===null?"—":fmt(s.pct)+"%"}</b></div>`;
+}
+function bindPay(w){
+ const card=document.getElementById("payCard");if(!card)return;
+ const eng=ROLE==="eng";
+ const repaint=()=>{const el=document.getElementById("paySum");if(el)el.innerHTML=paySumHtml(w)};
+ card.querySelectorAll("tr[data-p]").forEach(tr=>{
+  const p=paysOf(w).find(x=>x.id===tr.dataset.p);if(!p)return;
+  tr.querySelectorAll("[data-pk]").forEach(el=>{
+   if(eng)return;
+   el.addEventListener("change",()=>{p[el.dataset.pk]=el.value;save();repaint()});
+  });
+ });
+ const ap=document.getElementById("bAddPay");
+ if(ap&&!eng)ap.onclick=()=>{
+  const lr=lockRec()||{};
+  const nd=new Date(),pd=n=>String(n).padStart(2,"0");
+  paysOf(w).push({id:uid(),date:nd.getFullYear()+"-"+pd(nd.getMonth()+1)+"-"+pd(nd.getDate()),amount:"",ref:"",who:(lr.u?String(lr.u):"—")+" — "+roleName(),ts:new Date().toLocaleString("en-GB")});
+  save();render();
+ };
+ card.querySelectorAll("[data-pdel]").forEach(b=>{
+  if(eng)return;
+  b.onclick=()=>{
+   if(!confirm("حذف هذه الدفعة؟"))return;
+   w.pays=paysOf(w).filter(x=>x.id!==b.dataset.pdel);
+   save();render();
+  };
+ });
+ const st=document.getElementById("bPayStmt");
+ if(st)st.onclick=()=>printPayStatement();
+}
+
+/* ---------- كشف حساب للطباعة A4 ---------- */
+function payStmtHtml(w){
+ const s=paySum(w),rows=payRowsSorted(w);
+ const kv=[["رقم أمر العمل",w.woNo],["رمز النوع",w.type],["العقد",w.contract],["الإدارة",w.admin],["سنة النموذج",w.modelYear],["المشرف",w.supervisor],["الموقع",w.region]];
+ return `<div class="ph"><div class="ph-r"><div class="ph-t">كشف حساب أمر عمل</div><div class="ph-s">${new Date().toLocaleString("en-GB")}</div></div>
+  <table class="ph-k">${kv.map(r=>`<tr><td style="width:120px;background:#eef3f8;font-weight:600">${esc(r[0])}</td><td>${esc(r[1])||"—"}</td></tr>`).join("")}</table></div>
+ <table class="pt"><thead><tr><th>#</th><th>التاريخ</th><th>المبلغ</th><th>المرجع / ملاحظات</th><th>سجّلها</th></tr></thead><tbody>
+ ${rows.length?rows.map((p,n)=>`<tr><td>${n+1}</td><td>${esc(p.date)||"—"}</td><td class="n">${num(p.amount)===null?"—":fmt(num(p.amount))}</td><td>${esc(p.ref)||"—"}</td><td>${esc(p.who)||"—"}</td></tr>`).join(""):`<tr><td colspan="5" class="e">لا مدفوعات مسجلة</td></tr>`}
+ </tbody></table>
+ <table class="pt"><tbody>
+  <tr><td class="k">القيمة المعتمدة</td><td class="n">${s.cert===null?"—":fmt(s.cert)}</td></tr>
+  <tr><td class="k">إجمالي المدفوع</td><td class="n">${s.rows?fmt(s.paid):"—"}</td></tr>
+  <tr class="fin"><td class="k">المتبقي</td><td class="n">${s.rem===null?"—":fmt(s.rem)}</td></tr>
+  <tr><td class="k">نسبة المسدد</td><td class="n">${s.pct===null?"—":fmt(s.pct)+"%"}</td></tr>
+ </tbody></table>
+ ${s.bad?`<div class="pw">${s.bad} دفعة بلا مبلغ صحيح ولم تدخل في المجموع.</div>`:""}`;
+}
+function printPayStatement(){
+ const w=wo();
+ if(!w){alert("اختر أمر عمل أولًا.");return}
+ let el=document.getElementById("prt");
+ if(!el){el=document.createElement("div");el.id="prt";document.body.appendChild(el)}
+ el.innerHTML=payStmtHtml(w);
+ document.body.classList.add("printing");
+ setTimeout(()=>window.print(),60);
+}
+
+/* ---------- صفحة المدفوعات (كل الأوامر) ---------- */
+let PAYSORT="rem-desc",PAYONLY=true;
+function payOverview(){
+ const out=[];
+ (db.wos||[]).forEach(w=>{
+  const s=paySum(w);
+  if(PAYONLY&&!(s.rem!==null&&s.rem>0))return;
+  out.push({id:w.id,wo:String(w.woNo||"").trim(),type:String(w.type||""),contract:String(w.contract||""),s:s});
+ });
+ out.sort((a,b)=>{
+  const av=a.s.rem===null?-Infinity:a.s.rem,bv=b.s.rem===null?-Infinity:b.s.rem;
+  if(PAYSORT==="rem-asc")return av-bv;
+  if(PAYSORT==="wo")return String(a.wo).localeCompare(String(b.wo));
+  return bv-av;
+ });
+ return out;
+}
+function renderPay(){
+ const rows=payOverview();
+ const tot={paid:0,rem:0,cert:0,n:0,paidN:0};
+ rows.forEach(r=>{
+  tot.n++;
+  if(r.s.cert!==null){tot.cert+=r.s.cert;tot.paid+=r.s.paid;tot.paidN++}
+  if(r.s.rem!==null)tot.rem+=r.s.rem;
+ });
+ $("#main").innerHTML=`<div class="card"><h2>المدفوعات — نظرة على كل أوامر العمل</h2>
+  <div class="note">القيمة المعتمدة تُقرأ من قيمة الشهادة المحفوظة في كل أمر، والمدفوع من سجل الدفعات. الأمر بلا قيمة معتمدة يظهر «—» ولا يُحسب صفرًا. الصفحة للعرض والطباعة، والتحصيل نفسه من بطاقة المدفوعات داخل الأمر.</div>
+  <div class="row noprint">
+   <label style="margin:0"><input type="checkbox" id="payOnly" style="width:auto" ${PAYONLY?"checked":""}> المتبقي فقط (غير المسددة)</label>
+   <span class="tag">ترتيب: ${PAYSORT==="rem-asc"?"الأقل متبقيًا أولًا":PAYSORT==="wo"?"رقم الأمر":"الأكبر متبقيًا أولًا"}</span>
+   <button id="paySortBtn">غيّر الترتيب</button>
+  </div>
+  <div class="row"><span class="tag" style="font-size:13px;padding:3px 10px">${rows.length} أمرًا</span>
+   <span class="tag">مجموع المتبقي: ${fmt(tot.rem)}</span>
+   <span class="tag">مجموع المدفوع: ${fmt(tot.paid)}</span>
+   <span class="tag">مجموع المعتمد (${tot.paidN} ${tot.paidN===1?"أمر":"أوامر"}): ${fmt(tot.cert)}</span></div>
+  <div style="overflow:auto"><table class="lst" id="payTabAll"><thead><tr>
+   <th>أمر العمل</th><th>النوع</th><th>العقد</th><th>القيمة المعتمدة</th><th>المدفوع</th><th>المتبقي</th><th>نسبة المسدد</th><th>آخر دفعة</th></tr></thead><tbody>
+  ${rows.length?rows.map(r=>`<tr class="row" data-open="${r.id}">
+   <td>${esc(r.wo)||"—"}</td><td>${esc(r.type)||"—"}</td><td>${esc(r.contract)||"—"}</td>
+   <td style="font-variant-numeric:tabular-nums">${r.s.cert===null?"—":fmt(r.s.cert)}</td>
+   <td style="font-variant-numeric:tabular-nums">${r.s.rows?fmt(r.s.paid):"—"}</td>
+   <td style="font-variant-numeric:tabular-nums;font-weight:700;color:${r.s.rem!==null&&r.s.rem<0?"#7a1c15":"#123b5c"}">${r.s.rem===null?"—":fmt(r.s.rem)}</td>
+   <td style="font-variant-numeric:tabular-nums">${r.s.pct===null?"—":fmt(r.s.pct)+"%"}</td>
+   <td style="white-space:nowrap;font-size:11px">${esc(r.s.last)||"—"}</td></tr>`).join(""):`<tr><td colspan="8" class="empty">${PAYONLY?"لا أوامر بمتبقٍّ حاليًا.":"لا أوامر عمل بعد."}</td></tr>`}
+  </tbody></table></div>
+  <div class="note">مجموع المتبقي يضم الأوامر التي لها قيمة معتمدة فقط. ما لا قيمة معتمدة له لا يدخل في المجموع ولا يُعتبر صفرًا.</div>
+ </div>`;
+ const po=$("#payOnly");if(po)po.onchange=()=>{PAYONLY=po.checked;render()};
+ const sb=$("#paySortBtn");if(sb)sb.onclick=()=>{PAYSORT=PAYSORT==="rem-desc"?"rem-asc":PAYSORT==="rem-asc"?"wo":"rem-desc";render()};
+ document.querySelectorAll("#payTabAll [data-open]").forEach(tr=>tr.onclick=()=>{cur=tr.dataset.open;VIEW="wo";render();window.scrollTo(0,0)});
+}
+
+/* ---------- الهيدر ---------- */
+(function(){
+ const row=document.querySelector("header .row");
+ if(row)row.insertAdjacentHTML("beforeend",'<button id="bPay">المدفوعات</button>');
+ const b=$("#bPay");if(b)b.onclick=()=>{VIEW=VIEW==="pay"?"wo":"pay";render();window.scrollTo(0,0)};
+})();
+function paintV10(){const p=$("#bPay");if(p)p.className=VIEW==="pay"?"pri":""}
+
+/* ---------- حماية الدفعات للمهندس ---------- */
+let PAYSNAP=null;
+function paySnap(){
+ PAYSNAP={};
+ (db.wos||[]).forEach(w=>{PAYSNAP[w.id]=JSON.stringify(paysOf(w))});
+}
+const SAVE10=save;
+save=function(){
+ if(ROLE==="eng"&&PAYSNAP){
+  let back=false;
+  (db.wos||[]).forEach(w=>{
+   const o=PAYSNAP[w.id];
+   if(o===undefined)return;
+   if(JSON.stringify(paysOf(w))!==o){w.pays=JSON.parse(o);back=true}
+  });
+  if(back){deny("دور مهندس: تعديل المدفوعات للمدير فقط.");const cw=wo();if(cw&&Array.isArray(cw.log))logit(cw,"محاولة تعديل مدفوعات مرفوضة — دور مهندس")}
+ }
+ SAVE10();
+ if(ROLE!=="eng")paySnap();
+};
+
+/* ---------- غلاف الرسم ---------- */
+const RENDER_V9=render;
+render=function(){
+ if(VIEW==="pay"){renderPay();paintRole();paintV9();paintV10();return}
+ RENDER_V9();
+ paintV10();
+ const w=wo();
+ if(w){
+  const cards=[].slice.call(document.querySelectorAll("#main .card"));
+  const col=cards.filter(c=>{const h=c.querySelector("h2");return h&&h.textContent.indexOf("مسار التحصيل")>=0})[0];
+  if(col&&!document.getElementById("payCard")){col.insertAdjacentHTML("afterend",payCardHtml(w));bindPay(w)}
+  else if(!document.getElementById("payCard")){
+   const main=$("#main");
+   if(main){main.insertAdjacentHTML("beforeend",payCardHtml(w));bindPay(w)}
+  }
+ }
+};
+
+/* ---------- الدفعات داخل السجل الكامل ---------- */
+const PLAB={date:"التاريخ",amount:"المبلغ",ref:"المرجع / ملاحظات"};
+const FLAT10=flatState;
+flatState=function(){
+ const m=FLAT10();
+ (db.wos||[]).forEach(w=>{
+  const tag=woTag(w);
+  paysOf(w).forEach(p=>{
+   const nm="دفعة "+(String(p.date||"").trim()||"بلا تاريخ")+(p.ref?" / "+String(p.ref).slice(0,24):"");
+   Object.keys(PLAB).forEach(k=>{m["p|"+w.id+"|"+p.id+"|"+k]={wid:w.id,wo:tag,field:nm+" — "+PLAB[k],v:String(p[k]==null?"":p[k])}});
+  });
+ });
+ return m;
+};
+
+/* ---------- الإقلاع ---------- */
+paySnap();
+LSMAP=flatState();
+
 </script>
 </body>
 </html>
