@@ -1409,6 +1409,8 @@ function renderDash(){
 
 /* ---------- 4) القفل المحلي ---------- */
 const LK="boq_lock_v1";
+let ROLE="admin";
+const roleLabel=r=>({admin:"مدير",eng:"مهندس"})[r]||"مدير";
 function utf8(s){try{return unescape(encodeURIComponent(String(s)))}catch(e){return String(s)}}
 function sha256(ascii){
  function rr(v,a){return (v>>>a)|(v<<(32-a))}
@@ -1458,6 +1460,7 @@ function lockNow(){
    <div><label>اسم المستخدم</label><input id="lkU" autocomplete="off" value="${setup?"":esc(rec.u||"")}"></div>
    <div><label>كلمة المرور</label><input id="lkP" type="password" autocomplete="off"></div>
    ${setup?'<div><label>تأكيد كلمة المرور</label><input id="lkP2" type="password" autocomplete="off"></div>':""}
+   ${setup?'<div><label>الدور</label><select id="lkRole"><option value="admin">مدير — كل شيء (الأسعار، الشهادات، الحذف، الاستبدال)</option><option value="eng">مهندس — يقرأ ويُدخل القياسات و155 والمواد، ولا يغيّر أسعارًا ولا شهادة ولا يحذف</option></select></div>':`<div><label>الدور</label><div class="tag" style="font-size:13px;padding:4px 10px">${esc(roleLabel(rec.role||"admin"))}</div></div>`}
   </div>
   <div class="row" style="margin-top:10px">
    <button class="pri" id="lkGo">${setup?"إنشاء القفل":"دخول"}</button>
@@ -1478,12 +1481,15 @@ function lockNow(){
    if(p.length<4){err("كلمة المرور 4 أحرف على الأقل.");return}
    if(p!==p2){err("التأكيد لا يطابق كلمة المرور.");return}
    const salt=Math.random().toString(16).slice(2,10)+Math.random().toString(16).slice(2,10);
-   localStorage.setItem(LK,JSON.stringify({u:u,salt:salt,h:hashPw(salt,p),t:new Date().toISOString()}));
+   const rl=(($("#lkRole")||{}).value)||"admin";
+   localStorage.setItem(LK,JSON.stringify({u:u,salt:salt,h:hashPw(salt,p),role:rl,t:new Date().toISOString()}));
+   ROLE=rl;
    open2();
   }else{
    const r=lockRec()||{};
    if(String(r.u)!==u){err("اسم المستخدم غير مطابق.");return}
    if(String(r.h)!==hashPw(r.salt,p)){err("كلمة المرور غير مطابقة.");return}
+   ROLE=r.role||"admin";
    open2();
   }
  };
@@ -1554,6 +1560,7 @@ render=function(){
 };
 
 /* ---------- الإقلاع ---------- */
+ROLE=(lockRec()||{}).role||"admin";
 if(!lockRec()||!isUnlocked())lockNow();
 else render();
 
@@ -2071,6 +2078,243 @@ render=function(){
  const bp=$("#bPrint");
  if(bp)bp.onclick=()=>printReport("boq");
 };
+
+/* ================= v8 — قائمة الأوامر · التنبيهات · أدوار المستخدمين ================= */
+
+/* ---------- الأدوار ---------- */
+const ROLES=[["admin","مدير"],["eng","مهندس"]];
+const CAN_ENG=["read","measure","docs","mats","collect","import","report","advance","backup-export"];
+function can(a){return ROLE!=="eng"||CAN_ENG.indexOf(a)>=0}
+const roleName=()=>(ROLES.find(r=>r[0]===ROLE)||ROLES[0])[1];
+function deny(msg){
+ let t=document.getElementById("denyToast");
+ if(!t){t=document.createElement("div");t.id="denyToast";document.body.appendChild(t)}
+ t.textContent=msg;t.className="on";
+ clearTimeout(t._h);t._h=setTimeout(()=>{t.className=""},4200);
+}
+document.head.insertAdjacentHTML("beforeend",`<style>
+#denyToast{position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#7a1c15;color:#fff;padding:8px 16px;border-radius:8px;font-size:13px;z-index:100000;opacity:0;pointer-events:none;transition:opacity .18s}
+#denyToast.on{opacity:1}
+#roleBadge{font-size:11px;background:#123b5c;color:#fff;padding:2px 8px;border-radius:5px;margin-inline-start:8px}
+.lst{width:100%;border-collapse:collapse;font-size:12px}
+.lst th{background:#eef3f8;border:1px solid #d7e0e8;padding:4px 5px;font-size:11px;text-align:right;white-space:nowrap}
+.lst td{border:1px solid #e2e8ee;padding:4px 5px;vertical-align:middle}
+.lst tr.row{cursor:pointer}
+.lst tr.row:hover td{background:#f4f8fb}
+.lst tr.row.late td{background:#fff6f5}
+.alr{margin-top:8px;border:1px solid #e2e8ee;border-radius:8px;overflow:hidden}
+.alr-h{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:#eef3f8;font-weight:700;font-size:12.5px;color:#123b5c}
+.alr-b{font-size:12px}
+.alr-b .it{display:flex;justify-content:space-between;gap:8px;padding:5px 10px;border-top:1px solid #eef3f8}
+.alr-b .it:hover{background:#f7fafc}
+.alr-b .it .why{color:#7a1c15;font-size:11px}
+</style>`);
+
+/* ---------- حماية الأسعار والشهادة والحذف داخل الكود ---------- */
+let PSNAP=null,CSNAP=null;
+function snapAll(){
+ PSNAP={};CSNAP={};
+ (db.wos||[]).forEach(w=>{
+  PSNAP[w.id]={};(w.items||[]).forEach(i=>{PSNAP[w.id][i.id]={pc:i.priceC,pn:i.priceCn,item:JSON.parse(JSON.stringify(i))}});
+  CSNAP[w.id]={cert:JSON.parse(JSON.stringify(w.cert||{})),saved:!!w.certSaved,cancelled:!!w.certCancelled};
+ });
+}
+const SAVE0=save;
+save=function(){
+ if(ROLE==="eng"&&PSNAP){
+  (db.wos||[]).forEach(w=>{
+   const sn=PSNAP[w.id]||{};
+   Object.keys(sn).forEach(id=>{
+    const s=sn[id];
+    const it=(w.items||[]).find(x=>x.id===id);
+    if(!it){w.items=w.items||[];w.items.push(JSON.parse(JSON.stringify(s.item)));logit(w,"منع حذف بند مقايسة "+String((s.item&&s.item.code)||"")+" — دور مهندس");return}
+    if(String(s.pc)!==String(it.priceC)||String(s.pn)!==String(it.priceCn)){
+     it.priceC=s.pc;it.priceCn=s.pn;
+     logit(w,"منع تغيير سعر البند "+String(it.code||"")+" — دور مهندس");
+    }
+   });
+   const s2=CSNAP&&CSNAP[w.id];
+   if(s2){
+    const same=JSON.stringify(w.cert||{})===JSON.stringify(s2.cert)&&!!w.certSaved===s2.saved&&!!w.certCancelled===s2.cancelled;
+    if(!same){
+     w.cert=JSON.parse(JSON.stringify(s2.cert));w.certSaved=s2.saved;w.certCancelled=s2.cancelled;
+     logit(w,"منع تعديل الشهادة — دور مهندس");
+    }
+   }
+  });
+ }
+ SAVE0();
+ if(ROLE==="admin")snapAll();
+};
+const DELWO0=delWO;
+delWO=function(){
+ if(!can("delete")){deny("دور مهندس: لا حذف لأوامر العمل.");return}
+ DELWO0();
+};
+function applyRoleUI(){
+ if(ROLE!=="eng")return;
+ document.querySelectorAll('#tItems input[data-k="priceC"],#tItems input[data-k="priceCn"]').forEach(i=>{i.disabled=true;i.title="دور مهندس: لا تغيير للأسعار"});
+ document.querySelectorAll('#main input[data-c],#main select[data-c]').forEach(i=>{i.disabled=true;i.title="دور مهندس: لا تعديل للشهادة"});
+ ["#bCertSave","#bCertCancel"].forEach(s=>{const b=$(s);if(b){b.disabled=true;b.title="دور مهندس: لا تعديل للشهادة"}});
+ document.querySelectorAll('#main [data-del-i]').forEach(b=>{b.disabled=true;b.title="دور مهندس: لا حذف لبنود المقايسة"});
+ const rf=$("#bRefill");if(rf){rf.disabled=true;rf.title="دور مهندس";rf.onclick=()=>deny("إعادة جلب الأسعار تغييرٌ للأسعار — دور مهندس.")}
+ const dw=document.querySelector('[onclick="delWO()"]');
+ if(dw){dw.disabled=true;dw.title="دور مهندس: لا حذف"}
+ const br=$("#bkReplace");
+ if(br&&!can("backup-replace"))br.onclick=()=>deny("الاستبدال الكامل يحذف كل الأوامر — دور مهندس.");
+ const bi=$("#impApply");
+ if(bi&&!can("import"))bi.disabled=true;
+}
+
+/* ---------- التأخير من التواريخ المسجلة ---------- */
+const LATE_RULES=[
+ ["dDocs",STAGES.findIndex(s=>s[0]==="مستندات"),"اكتمال المستندات"],
+ ["dConsult",STAGES.findIndex(s=>s[0]==="استشاري"),"تسليم الاستشاري"],
+ ["dAttach",STAGES.findIndex(s=>s[0]==="مرفق"),"الإرفاق"],
+ ["dCert",STAGES.findIndex(s=>s[0]==="شهادة"),"الشهادة"],
+ ["dExtract",STAGES.findIndex(s=>s[0]==="مستخلص"),"المستخلص"],
+ ["dPO",STAGES.findIndex(s=>s[0]==="PO"),"صرف PO"]
+];
+const todayISO=()=>new Date().toISOString().slice(0,10);
+function lateOf(w){
+ const t=todayISO(),why=[];
+ LATE_RULES.forEach(r=>{
+  const d=String(w[r[0]]||"").trim();
+  if(d&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&d<t&&w.stage<r[1])why.push(r[2]+" ("+d+")");
+ });
+ return {late:why.length>0,why:why};
+}
+function d155State(w){
+ const open=docsRemaining(w).length;
+ if(!open)return"مكتملة";
+ const D=ensureDocs(w);
+ return D.some(d=>d.status)?"ناقصة":"لم تُراجع";
+}
+
+/* ---------- قائمة الأوامر ---------- */
+let LQ={q:"",stage:"",d155:"",late:false};
+function ordersFiltered(){
+ const q=LQ.q.trim().toLowerCase();
+ return (db.wos||[]).filter(w=>{
+  if(q){
+   const hay=[w.woNo,w.type,w.contract,w.admin,w.branch,w.consultant,w.supervisor,w.region].map(x=>String(x||"")).join(" ").toLowerCase();
+   if(hay.indexOf(q)<0)return false;
+  }
+  if(LQ.stage!==""&&String(w.stage)!==String(LQ.stage))return false;
+  if(LQ.d155&&d155State(w)!==LQ.d155)return false;
+  if(LQ.late&&!lateOf(w).late)return false;
+  return true;
+ });
+}
+function renderOrders(){
+ const rows=ordersFiltered(),all=(db.wos||[]).length;
+ const d155=["","مكتملة","ناقصة","لم تُراجع"];
+ $("#main").innerHTML=`<div class="card"><h2>قائمة الأوامر</h2>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px">
+   <input id="lq" placeholder="بحث: رقم الأمر، النوع، الفرع، الاستشاري، الإدارة" value="${esc(LQ.q)}" style="flex:1 1 300px;max-width:420px;width:auto">
+   <select id="lstg" style="flex:0 0 auto;width:auto;max-width:190px"><option value="">كل البوابات</option>${STAGES.map((s,i)=>`<option value="${i}" ${String(LQ.stage)===String(i)?"selected":""}>${esc(s[0])}</option>`).join("")}</select>
+   <select id="ls155" style="flex:0 0 auto;width:auto;max-width:170px">${d155.map(v=>`<option value="${v}" ${LQ.d155===v?"selected":""}>${v||"كل حالات 155"}</option>`).join("")}</select>
+   <label style="margin:0;flex:0 0 auto;display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="llate" style="width:auto" ${LQ.late?"checked":""}> المتأخرة فقط</label>
+   <button id="lreset" style="flex:0 0 auto">مسح الفلاتر</button>
+   <span class="tag" style="margin-inline-start:auto">عرض ${rows.length} من ${all}</span>
+  </div>
+  <div style="overflow:auto;margin-top:8px"><table class="lst"><thead><tr>
+   <th>#</th><th>رقم الأمر</th><th>النوع</th><th>العقد</th><th>الإدارة</th><th>الفرع</th><th>الاستشاري</th><th>البوابة</th><th>155</th><th>المواد</th><th>الشهادة</th><th>التحصيل</th><th>التأخير</th></tr></thead><tbody>
+  ${rows.length?rows.map((w,i)=>{
+   const l=lateOf(w),t=collectTotals(w),mc=(w.mats||[]).map(matCalc).filter(x=>x.bal!==null&&Math.round(x.bal*1000)!==0).length;
+   const s155=d155State(w);
+   return `<tr class="row ${l.late?"late":""}" data-open="${esc(w.id)}">
+    <td>${i+1}</td><td>${esc(w.woNo)||"—"}</td><td>${esc(w.type)||"—"}</td><td dir="ltr">${esc(w.contract)||"—"}</td>
+    <td>${esc(w.admin)||"—"}</td><td>${esc(w.branch)||"—"}</td><td>${esc(w.consultant)||"—"}</td>
+    <td>${esc(STAGES[w.stage]?STAGES[w.stage][0]:"—")}</td>
+    <td><span class="tag ${s155==="مكتملة"?"ok":(s155==="ناقصة"?"rev":"")}">${s155}</span></td>
+    <td>${mc?`<span class="tag rev">${mc}</span>`:"—"}</td>
+    <td class="calc">${num((w.cert||{}).amount)!==null?fmt(num(w.cert.amount)):"—"}</td>
+    <td class="calc">${t.paid!==null?fmt(t.paid):"—"}</td>
+    <td>${l.late?`<span class="tag rev" title="${esc(l.why.join(" | "))}">متأخر</span>`:"—"}</td></tr>`}).join(""):`<tr><td colspan="13" class="empty">لا أوامر مطابقة.</td></tr>`}
+  </tbody></table></div>
+  <div class="note">التأخير يُحسب من التواريخ المسجّلة في الأمر مقابل البوابة التي وصلها: تاريخ مضى ولم تُنجز خطوته. لا يُخترع تاريخ استحقاق. اضغط أي سطر لفتح الأمر.</div>
+ </div>`;
+ const q=$("#lq");if(q)q.oninput=()=>{LQ.q=q.value;render()};
+ const st=$("#lstg");if(st)st.onchange=()=>{LQ.stage=st.value;render()};
+ const s1=$("#ls155");if(s1)s1.onchange=()=>{LQ.d155=s1.value;render()};
+ const lt=$("#llate");if(lt)lt.onchange=()=>{LQ.late=lt.checked;render()};
+ const rs=$("#lreset");if(rs)rs.onclick=()=>{LQ={q:"",stage:"",d155:"",late:false};render()};
+ document.querySelectorAll("[data-open]").forEach(r=>r.onclick=()=>{cur=r.dataset.open;VIEW="wo";render();window.scrollTo(0,0)});
+}
+
+/* ---------- التنبيهات ---------- */
+let ALERT_DAYS=60;
+function alertsData(){
+ const out={late:[],docs:[],mats:[],certs:[]};
+ (db.wos||[]).forEach(w=>{
+  const l=lateOf(w);
+  if(l.late)out.late.push({w:w,why:l.why.join(" | ")});
+  const open=docsRemaining(w).length;
+  if(open)out.docs.push({w:w,why:open+" بندًا مفتوحًا"});
+  const mc=(w.mats||[]).map(matCalc).filter(x=>x.bal!==null&&Math.round(x.bal*1000)!==0);
+  if(mc.length)out.mats.push({w:w,why:mc.length+" مادة برصيد غير صفري"});
+  const a=num((w.cert||{}).amount),t=collectTotals(w),d=String((w.cert||{}).date||"").trim();
+  if(a!==null&&a>0&&t.paid===null&&/^\d{4}-\d{2}-\d{2}$/.test(d)){
+   const days=Math.floor((Date.now()-new Date(d+"T00:00:00").getTime())/86400000);
+   if(days>=ALERT_DAYS)out.certs.push({w:w,why:"شهادة "+fmt(a)+" منذ "+days+" يومًا بلا صرف"});
+  }
+ });
+ return out;
+}
+function renderAlerts(){
+ const A=alertsData();
+ const total=A.late.length+A.docs.length+A.mats.length+A.certs.length;
+ const grp=(title,list,extra)=>{
+  return `<div class="alr"><div class="alr-h"><span>${title}</span><span class="tag ${list.length?"rev":"ok"}">${list.length?list.length:"لا شيء"}</span></div>
+   <div class="alr-b">${list.length?list.map(x=>`<div class="it"><span><b>${esc(x.w.woNo)||"(بدون رقم)"}</b>${x.w.type?" · "+esc(x.w.type):""} <span class="why">${esc(x.why)}</span></span><button data-open="${esc(x.w.id)}">فتح</button></div>`).join(""):`<div class="it" style="color:#51606e">لا تنبيهات في هذا البند.</div>`}</div>
+   ${extra||""}</div>`;
+ };
+ $("#main").innerHTML=`<div class="card"><h2>تنبيهات</h2>
+  <div class="row"><span class="tag" style="font-size:13px;padding:3px 10px">${total?total+" تنبيهًا":"لا تنبيهات الآن"}</span>
+   <span class="tag">أوامر العمل: ${(db.wos||[]).length}</span>
+   <label style="margin:0">عمر الشهادة قبل التنبيه (يوم): <input id="alDays" value="${ALERT_DAYS}" inputmode="numeric" style="width:70px"></label>
+   <button id="alApply">تحديث</button></div>
+  <div class="note">كل تنبيه محسوب من بيانات محفوظة: تواريخك، وحزمة 155، وأرصدة المواد، والشهادات والمستخلصات. لا شيء يُخترع، وما لا بيانات له لا يظهر.</div>
+  ${grp("أوامر متأخرة",A.late)}
+  ${grp("حزمة 155 ناقصة",A.docs)}
+  ${grp("مواد تمنع الإقفال",A.mats)}
+  ${grp("شهادات صادرة ولم تُحصّل",A.certs)}
+  ${total?"":'<div class="empty">لا توجد بيانات تستدعي تنبيهًا.</div>'}
+ </div>`;
+ const ap=$("#alApply");
+ if(ap)ap.onclick=()=>{const v=num(($("#alDays")||{}).value);if(v!==null&&v>=0){ALERT_DAYS=Math.round(v);render()}};
+ document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{cur=b.dataset.open;VIEW="wo";render();window.scrollTo(0,0)});
+}
+
+/* ---------- الهيدر ---------- */
+(function(){
+ const row=document.querySelector("header .row");
+ if(row)row.insertAdjacentHTML("afterbegin",'<button id="bList">قائمة الأوامر</button><button id="bAlerts">تنبيهات</button>');
+ const bl=$("#bList");if(bl)bl.onclick=()=>{VIEW=VIEW==="list"?"wo":"list";render();window.scrollTo(0,0)};
+ const ba=$("#bAlerts");if(ba)ba.onclick=()=>{VIEW=VIEW==="alerts"?"wo":"alerts";render();window.scrollTo(0,0)};
+ const h1=document.querySelector("header div");
+ if(h1)h1.insertAdjacentHTML("beforeend",'<span id="roleBadge"></span>');
+})();
+function paintRole(){
+ const b=$("#roleBadge");if(b)b.textContent="الدور: "+roleName();
+ const l=$("#bList");if(l)l.className=VIEW==="list"?"pri":"";
+ const a=$("#bAlerts");if(a)a.className=VIEW==="alerts"?"pri":"";
+ const d=$("#bDash");if(d&&VIEW!=="dash")d.className="";
+}
+
+/* ---------- غلاف الرسم ---------- */
+const RENDER_V7=render;
+render=function(){
+ if(VIEW==="list"){renderOrders();paintRole();return}
+ if(VIEW==="alerts"){renderAlerts();paintRole();return}
+ RENDER_V7();
+ applyRoleUI();
+ paintRole();
+};
+
+/* ---------- الإقلاع ---------- */
+snapAll();
 
 </script>
 </body>
