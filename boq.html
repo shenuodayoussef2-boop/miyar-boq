@@ -97,6 +97,34 @@ const MSTATUS=["","متوازن","غير متوازن","يحتاج مراجعة"
 const UNITS=["","م","م٢","م٣","عدد","مقطوعية","كجم","طن"];
 const DATES=[["dAssign","تاريخ الإسناد (التسليم للمقاول)"],["dExec","تاريخ التنفيذ"],["dDocs","تاريخ اكتمال المستندات"],["dConsult","تاريخ تسليم الاستشاري"],["dAttach","تاريخ الإرفاق"],["dCert","تاريخ الشهادة"],["dExtract","تاريخ المستخلص"],["dPO","تاريخ صرف PO"]];
 
+const DOC_TYPES=[
+ ["uzb","مخطط الأزبلت (As-Built) PDF أو DWG/DXF","دائماً"],
+ ["uds","كشف UDS (موازنة المواد / مقايسة UDS)","دائماً"],
+ ["wh","تقرير موازنة مواد أمر عمل - جدة (المستودع)","دائماً"],
+ ["permit","تصريح الحفر (منصة بلدي)","كل الأنواع التي فيها حفر (801 بلا حفر). تاريخه يُكتب يدوياً"],
+ ["lab","شهادة المختبر (اختبارات الدفان والأسفلت والدك، نموذج 2021)","عقد 2021 للأنواع ذات الحفر"],
+ ["photos","صور كل المراحل وصور اللحامات مع التاج","دائماً"],
+ ["sketch","الكروكي","حسب النوع"],
+ ["wprog","برنامج العمل","حسب النوع"],
+ ["quality","استمارة الجودة","حسب النوع"],
+ ["assetf","نماذج الأصول والفحص","حسب النوع"],
+ ["p190","إجراء 190","تاريخه يُكتب يدوياً (خاصة النوعين 402 و404)"],
+ ["p200","إجراء 200","تاريخه يُكتب يدوياً (خاصة النوعين 402 و404)"],
+ ["siteCard","بطاقة استلام الموقع","نماذج الموقع (عقد 2026)"],
+ ["daily","برنامج العمل اليومي","نماذج الموقع (عقد 2026)"],
+ ["team","فريق العمل","نماذج الموقع (عقد 2026)"],
+ ["sec26","SEC 26","نماذج الموقع (عقد 2026)"],
+ ["sec08","SEC-08","نماذج الموقع (عقد 2026)"]
+];
+const DSTAT=[["","لم يُراجع"],["missing","مفقود"],["present","موجود"],["na","لا ينطبق (بسبب في الملاحظة)"]];
+const DOCS_IDX=2; // gate "مستندات"
+function ensureDocs(w){
+ if(!Array.isArray(w.docs)){w.docs=DOC_TYPES.map(d=>({id:d[0],name:d[1],hint:d[2],status:"",date:"",note:"",custom:false}))}
+ return w.docs;
+}
+// a doc is settled only when present, or N/A with a written reason. Empty / missing stay open.
+function docOpen(d){return !(d.status==="present"||(d.status==="na"&&String(d.note).trim()))}
+function docsRemaining(w){return ensureDocs(w).filter(docOpen)}
 let db=load(), cur=null;
 function load(){try{return JSON.parse(localStorage.getItem(KEY))||{wos:[]}}catch(e){return{wos:[]}}}
 function save(){localStorage.setItem(KEY,JSON.stringify(db))}
@@ -109,7 +137,7 @@ function num(v){if(v===null||v===undefined)return null;const t=String(v).trim().
 const fmt=n=>n===null?"—":n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
 
 function newWO(){return{id:uid(),woNo:"",type:"",contract:"",supervisor:"",region:"",priority:"",master:"",
- stage:0,approval:"draft",review:false,reviewNote:"",done:[],items:[],mats:[],discount:"",vat:"",log:[],notes:"",
+ stage:0,approval:"draft",review:false,reviewNote:"",done:[],items:[],mats:[],docs:null,discount:"",vat:"",log:[],notes:"",
  dAssign:"",dExec:"",dDocs:"",dConsult:"",dAttach:"",dCert:"",dExtract:"",dPO:""}}
 function wo(){return db.wos.find(w=>w.id===cur)}
 function logit(w,t){w.log.unshift(new Date().toLocaleString("en-GB")+" - "+t)}
@@ -142,6 +170,8 @@ function flagsOf(w){
  if(w.review)f.push("علامة مراجعة على الأمر"+(w.reviewNote?": "+w.reviewNote:""));
  const ri=w.items.filter(i=>i.review).length;if(ri)f.push(ri+" بند يحتاج مراجعة");
  const c=calc(w);if(c.missing)f.push(c.missing+" بند ناقص الكمية أو السعر (غير محسوب)");
+ const dr=docsRemaining(w).length;if(dr&&w.stage>=DOCS_IDX)f.push(dr+" مستند ناقص في حزمة الأمر");
+ const dnd=ensureDocs(w).filter(d=>d.status==="present"&&!d.date).length;if(dnd)f.push(dnd+" مستند موجود بلا تاريخ (التاريخ لم يُدخل)");
  const rm=w.mats.filter(m=>m.status==="يحتاج مراجعة").length;if(rm)f.push(rm+" مادة تحتاج مراجعة");
  return f;
 }
@@ -185,7 +215,7 @@ function render(){renderList();const w=wo();
   <div class="tracker">${STAGES.map((s,i)=>`<div class="stage ${i<w.stage?"done":i===w.stage?"cur":""}" data-s="${i}" title="${s[1]}">${i<w.stage?"✓ ":""}${s[0]}<i>${i+1}</i></div>`).join("")}</div>
   <div class="row noprint">
    <button id="bPrev" ${w.stage===0?"disabled":""}>→ رجوع بوابة (رفض / ملاحظات)</button>
-   <button id="bNext" class="pri" ${w.stage>=STAGES.length-1?"disabled":""}>إتمام "${STAGES[w.stage][0]}" والانتقال للتالي ←</button>
+   <button id="bNext" class="pri" ${w.stage>=STAGES.length-1?"disabled":""} title="${w.stage===DOCS_IDX&&docsRemaining(w).length?"الحزمة ناقصة":""}">إتمام "${STAGES[w.stage][0]}" والانتقال للتالي ←</button>
    ${w.stage>CERT_IDX-1&&!w.certCancelled?`<button class="bad" id="bCancelCert">إلغاء الشهادة (لازم قبل أي تعديل في المقايسة)</button>`:""}
    <span class="tag">البوابة الحالية: ${STAGES[w.stage][1]}</span>
   </div>
@@ -195,6 +225,25 @@ function render(){renderList();const w=wo();
 
  <div class="card"><h2>التواريخ (كل تاريخ حدث مستقل، لا يحل واحد محل آخر)</h2>
   <div class="grid">${DATES.map(d=>`<div><label>${d[1]}</label><input type="date" data-f="${d[0]}" value="${esc(w[d[0]])}"></div>`).join("")}</div>
+ </div>
+
+ <div class="card" id="docsCard"><h2>حزمة مستندات أمر العمل</h2>
+  ${(()=>{const D=ensureDocs(w),open=D.filter(docOpen).length;return `
+  <div class="row"><span class="tag ${open?"rev":"ok"}" style="font-size:14px;padding:4px 12px" id="docCount">${open?"المتبقي: "+open+" من "+D.length:"الحزمة مكتملة ("+D.length+" من "+D.length+")"}</span>
+   <span class="tag">موجود: ${D.filter(d=>d.status==="present").length}</span><span class="tag">لا ينطبق: ${D.filter(d=>d.status==="na").length}</span>
+   <span class="tag">مفقود / لم يُراجع: ${D.filter(d=>d.status!=="present"&&d.status!=="na").length}</span></div>
+  <div class="note">بوابة «مستندات» لا تُغلق والأمر لا ينتقل منها إلا بعد اكتمال الحزمة: كل مستند «موجود»، أو «لا ينطبق» مع سبب مكتوب. «لم يُراجع» و«مفقود» يُحسبان ناقصين. الحالة لا تُعبأ تلقائياً. القائمة مأخوذة من جدول المستندات في الدليل (المرحلتان 2 و3 و7)؛ قائمة تدقيق 155 الكاملة (23 مستنداً) في ملف Excel الخاص بها ولم أخترع بنودها، أضفها بزر «إضافة مستند».</div>
+  <div style="overflow:auto"><table id="tDocs"><thead><tr><th>#</th><th>المستند</th><th>متى يلزم (من الدليل)</th><th>الحالة</th><th>التاريخ</th><th>ملاحظة</th><th></th></tr></thead><tbody>
+  ${D.map((d,n)=>`<tr data-d="${esc(d.id)}" class="${docOpen(d)?"flag":""}">
+   <td>${n+1}</td>
+   <td>${d.custom?`<input data-k="name" value="${esc(d.name)}" style="min-width:200px" placeholder="اسم المستند">`:esc(d.name)}</td>
+   <td style="font-size:12px;color:#51606e;min-width:140px">${esc(d.hint)}</td>
+   <td><select data-k="status" style="min-width:130px">${DSTAT.map(s=>`<option value="${s[0]}" ${s[0]===d.status?"selected":""}>${s[1]}</option>`).join("")}</select></td>
+   <td><input type="date" data-k="date" value="${esc(d.date)}" style="min-width:130px"></td>
+   <td><input data-k="note" value="${esc(d.note)}" style="min-width:180px"></td>
+   <td>${d.custom?`<button class="bad noprint" data-deld="${esc(d.id)}">حذف</button>`:""}</td></tr>`).join("")}
+  </tbody></table></div>
+  <div class="row noprint"><button id="bAddDoc">+ إضافة مستند</button></div>`})()}
  </div>
 
  <div class="card"><h2>بنود المقايسة (BOQ)</h2>
@@ -282,6 +331,19 @@ function bind(w){
  M.querySelectorAll("[data-delm]").forEach(b=>b.onclick=()=>{w.mats=w.mats.filter(x=>x.id!==b.dataset.delm);save();render()});
  $("#bAddItem").onclick=()=>{w.items.push({id:uid(),code:"",desc:"",unit:"",qty:"",price:"",review:false,note:""});logit(w,"إضافة بند");save();render()};
  $("#bAddMat").onclick=()=>{w.mats.push({id:uid(),code:"",desc:"",planned:"",issued:"",returned:"",executed:"",status:""});save();render()};
+
+ M.querySelectorAll("#tDocs tr[data-d]").forEach(tr=>{
+  const d=ensureDocs(w).find(x=>x.id===tr.dataset.d);
+  tr.querySelectorAll("[data-k]").forEach(el=>{
+   const k=el.dataset.k,chg=el.tagName==="SELECT"||el.type==="date";
+   el.addEventListener(chg?"change":"input",()=>{d[k]=el.value;save();
+    if(k==="status")logit(w,"مستند «"+d.name+"»: "+DSTAT.find(s=>s[0]===d.status)[1]);
+    if(k==="name"||k==="note"){renderList();return}
+    const sc=window.scrollY;render();window.scrollTo(0,sc);});
+  });
+ });
+ M.querySelectorAll("[data-deld]").forEach(b=>b.onclick=()=>{w.docs=w.docs.filter(x=>x.id!==b.dataset.deld);logit(w,"حذف مستند مضاف");save();render()});
+ $("#bAddDoc").onclick=()=>{ensureDocs(w).push({id:"c"+uid(),name:"",hint:"مضاف يدوياً",status:"",date:"",note:"",custom:true});save();render()};
  $("#bNext").onclick=()=>advance(w);
  $("#bPrev").onclick=()=>{const r=prompt("سبب الرجوع (ملاحظات / رفض):");if(r===null||!r.trim())return;logit(w,"رجوع من «"+STAGES[w.stage][0]+"» إلى «"+STAGES[w.stage-1][0]+"»: "+r);w.stage--;if(w.stage<CERT_IDX)w.certCancelled=false;save();render()};
  const cc=$("#bCancelCert");if(cc)cc.onclick=()=>{if(!confirm("إلغاء الشهادة؟ سيعود الأمر لبوابة مراجعة الشهادة."))return;w.certCancelled=true;w.stage=CERT_IDX-1;logit(w,"إلغاء الشهادة");save();render()};
@@ -294,6 +356,7 @@ function liveTotals(w){const c=calc(w);
 function advance(w){
  const ids=identityIssues(w);
  if(!String(w.woNo).trim()||!String(w.type).trim()||!String(w.contract).trim()){alert("الهوية ناقصة: رقم الأمر + النوع + العقد مطلوبة قبل أي انتقال.");return}
+if(w.stage===DOCS_IDX){const rem=docsRemaining(w);if(rem.length){alert("بوابة المستندات لا تُغلق: حزمة الأمر ناقصة ("+rem.length+" مستند):\n- "+rem.map(d=>d.name||"(مستند بلا اسم)").join("\n- ")+"\n\nكل مستند يجب أن يكون «موجود»، أو «لا ينطبق» مع سبب.");document.getElementById("docsCard").scrollIntoView();return}}
  const fl=flagsOf(w).concat(ids);
  if(fl.length&&!confirm("يوجد ما يحتاج مراجعة:\n- "+fl.join("\n- ")+"\n\nهل راجعتها وتريد الانتقال؟")){return}
  const nm=STAGES[w.stage][0];
@@ -316,6 +379,8 @@ function exportCsv(){
  R.push(["البوابة الحالية",STAGES[w.stage][0]]);R.push(["حالة الاعتماد",APPROVALS.find(a=>a[0]===w.approval)[1]]);
  R.push(["يحتاج مراجعة",flagsOf(w).length?"نعم: "+flagsOf(w).join(" | "):"لا"]);
  DATES.forEach(d=>R.push([d[1],w[d[0]]]));
+R.push([]);R.push(["حزمة المستندات","المتبقي: "+docsRemaining(w).length]);R.push(["المستند","الحالة","التاريخ","ملاحظة"]);
+ ensureDocs(w).forEach(d=>R.push([d.name,DSTAT.find(s=>s[0]===d.status)[1],d.date,d.note]));
  R.push([]);R.push(["كود البند","الوصف","الوحدة","الكمية","سعر الوحدة","الإجمالي","يحتاج مراجعة","ملاحظة"]);
  w.items.forEach(i=>{const t=itemTotal(i);R.push([i.code,i.desc,i.unit,i.qty,i.price,t===null?"":t,i.review?"نعم":"",i.note])});
  R.push([]);R.push(["المجموع الفرعي","","","","",c.sub===null?"":c.sub]);
