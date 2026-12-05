@@ -52,7 +52,15 @@ tr.flag td{background:#fff6e5}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
 .empty{color:#8a96a3;text-align:center;padding:30px}
 .log{font-size:12px;max-height:120px;overflow:auto;color:#51606e}
-@media print{
+.drop{border:2px dashed #7fa3c0;border-radius:10px;padding:22px;text-align:center;background:#f6fafd;cursor:pointer}
+.drop.over{background:#e3f0fa;border-color:#123b5c}
+.xr{display:grid;grid-template-columns:30px 120px 1fr 1fr 80px;gap:8px;align-items:center;padding:6px 4px;border-bottom:1px solid #e3e9ef}
+.xr.ok{background:#f1faf4}.xr.no{background:#fdf1f0}
+.mk{width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-weight:bold;font-size:14px}
+.mk.g{background:#2e9a55}.mk.r{background:#c0392b}
+pre.raw{direction:rtl;white-space:pre-wrap;max-height:220px;overflow:auto;background:#f6f8fa;padding:8px;font-size:12px}
+@media print{#xCard{display:none!important}
+
  header button,aside,.noprint,button{display:none!important}
  body{background:#fff}.wrap{display:block;padding:0}.card{box-shadow:none;border:1px solid #bbb;break-inside:avoid}
  td input,td select{appearance:none}
@@ -64,7 +72,7 @@ tr.flag td{background:#fff6e5}
 <body>
 <header>
  <div><h1>نظام المقايسات - نموذج أولي</h1><small>أوامر العمل ← المقايسة ← الشهادة ← المستخلص | البيانات تُحفظ في هذا المتصفح فقط</small></div>
- <div class="row" style="margin:0"><button id="bNew" class="pri">+ أمر عمل جديد</button><button id="bCsv">تصدير Excel / CSV</button><button id="bPrint">طباعة / PDF</button></div>
+ <div class="row" style="margin:0"><button id="bNew" class="pri">+ أمر عمل جديد</button><button id="bCsv">تصدير Excel / CSV</button><button id="bPrint">طباعة / PDF</button><button id="bOff" class="pri">النموذج الرسمي (Excel)</button></div>
 </header>
 <div class="wrap">
  <aside>
@@ -188,11 +196,11 @@ function renderList(){
  document.querySelectorAll(".wo").forEach(e=>e.onclick=()=>{cur=e.dataset.id;render()});
 }
 function render(){renderList();const w=wo();
- if(!w){$("#main").innerHTML='<div class="card empty">اختر أمر عمل أو أنشئ أمراً جديداً.<br><br><button class="pri" onclick="addWO()">+ أمر عمل جديد</button></div>';return}
+ if(!w){$("#main").innerHTML=xCardHtml()+'<div class="card empty">اختر أمر عمل أو أنشئ أمراً جديداً.<br><br><button class="pri" onclick="addWO()">+ أمر عمل جديد</button></div>';xBind();return}
  const ids=identityIssues(w),fl=flagsOf(w),c=calc(w),locked=w.stage>CERT_IDX&&!w.certCancelled&&w.stage>=CERT_IDX+1;
  const certLocked=w.stage>=CERT_IDX&&w.stage<STAGES.length&&!w.certCancelled&&w.stage>CERT_IDX-1&&w.stage>=CERT_IDX+0&&w.stage>=CERT_IDX;
  const lockBOQ=w.stage>=CERT_IDX && !w.certCancelled;
- $("#main").innerHTML=`
+ $("#main").innerHTML=xCardHtml()+`
  <div class="card"><h2>هوية أمر العمل</h2>
   <div class="grid">
    <div><label>رقم الأمر *</label><input data-f="woNo" value="${esc(w.woNo)}" placeholder="9 خانات تبدأ بـ 2"></div>
@@ -294,7 +302,7 @@ function render(){renderList();const w=wo();
   <textarea data-f="notes" rows="3" placeholder="ملاحظات (مثال: اسأل المدير)">${esc(w.notes)}</textarea>
   <div class="log">${w.log.map(esc).join("<br>")||"لا يوجد سجل"}</div>
  </div>`;
- bind(w);
+ bind(w);xBind();
 }
 
 function bind(w){
@@ -370,6 +378,220 @@ if(w.stage===DOCS_IDX){const rem=docsRemaining(w);if(rem.length){alert("بواب
 function addWO(){const w=newWO();db.wos.unshift(w);cur=w.id;save();render()}
 function delWO(){if(!confirm("حذف هذا الأمر نهائياً؟"))return;db.wos=db.wos.filter(x=>x.id!==cur);cur=null;save();render()}
 
+/* ---------- PDF upload + extraction review (suggestions only) ---------- */
+const PDFJS_URL="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+const PDFJS_WORKER="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+const MAX_PAGES=100;
+let X=null; // {name,pages,status,msg,fields:[],dates:[],items:[],raw}
+const XF=[["woNo","رقم الأمر"],["type","رمز النوع"],["contract","العقد"],["supervisor","المشرف"],["region","المنطقة"]];
+const DATE_TARGETS=DATES; // every date is its own field: user picks the target
+function xCardHtml(){
+ let body="";
+ if(!X||X.status==="idle"){
+  body=`<div class="drop" id="drop"><b>اسحب ملف PDF هنا أو اضغط للاختيار</b><br><small>حتى ${MAX_PAGES} صفحة تقريباً. الملف يُقرأ داخل المتصفح ولا يُرفع لأي خادم.</small><input type="file" id="pdfIn" accept="application/pdf" style="display:none"></div>`;
+ }else if(X.status==="loading"){
+  body=`<div class="note" style="background:#eaf2f9;border-color:#b5d0e6;color:#1c3d5a">${esc(X.msg)}</div>`;
+ }else if(X.status==="error"){
+  body=`<div class="note"><b>تعذّرت القراءة:</b> ${esc(X.msg)}</div><button id="xReset">رجوع</button>`;
+ }else{
+  const found=X.fields.filter(f=>f.cands.length).length;
+  body=`<div class="row"><b>${esc(X.name)}</b><span class="tag">${X.pages} صفحة${X.truncated?" (قُرئ أول "+MAX_PAGES+" فقط)":""}</span><span class="tag ok">وُجد: ${found} من ${X.fields.length} حقول</span><span class="tag ${X.items.length?"ok":"rev"}">بنود مقترحة: ${X.items.length}</span><button id="xReset" class="noprint">رفع ملف آخر</button></div>
+  <div class="note"><b>اقتراحات آلية فقط.</b> لا شيء يُكتب في أمر العمل حتى تراجع كل قيمة على الورقة وتعلّم عليها «اعتمد» ثم تضغط تأكيد. العلامة الحمراء تعني أن الآلة لم تجد قيمة، والحقل يبقى فارغاً ولا يُعتبر صفراً.</div>
+  ${(()=>{const withP=X.items.filter(i=>num(i.qty)!==null&&num(i.price)!==null),noP=X.items.filter(i=>num(i.price)===null);
+   const sum=withP.reduce((a,i)=>a+num(i.qty)*num(i.price),0);
+   return `<div class="note" style="background:#f1faf4;border-color:#b9e0c6;color:#1b4d2c"><b>ماذا في الملف (قراءة آلية):</b>
+   أمر: ${esc(X.fields[0].cands.join("، "))||"—"} | نوع: ${esc(X.fields[1].cands.join("، "))||"—"} | عقد: ${esc(X.fields[2].cands.join("، "))||"—"}<br>
+   ${X.items.length} بند مقروء. السعر المقروء: ${withP.length?fmt(sum)+" (من "+withP.length+" بند فيه كمية وسعر)":"لا يوجد بند فيه كمية وسعر معاً"}${noP.length?" | "+noP.length+" بند بلا سعر مقروء (يبقى فارغاً)":""}
+   ${X.totals.length?"<br>إجمالي مكتوب في الملف: "+X.totals.map(esc).join("، ")+" (للمقارنة فقط، لا يُكتب تلقائياً)":""}</div>`})()}
+  <div class="row noprint"><button id="xTickAll">علّم كل ما وُجد «اعتمد» (بعد مراجعتك له)</button><button id="xTickNone">إلغاء كل العلامات</button></div>
+  <h3 style="margin:10px 0 4px;font-size:14px">حقول الأمر</h3>
+  <div class="xr" style="font-size:12px;color:#51606e"><span></span><span>الحقل</span><span>القيمة المقترحة (قابلة للتعديل)</span><span>القيمة الحالية في الأمر</span><span>اعتمد</span></div>
+  ${X.fields.map((f,i)=>{const ok=f.cands.length>0,cur=wo()?wo()[f.key]:"";return `<div class="xr ${ok?"ok":"no"}" data-xf="${i}">
+   <span class="mk ${ok?"g":"r"}">${ok?"✓":"✗"}</span><b>${f.label}</b>
+   <span>${f.cands.length>1?`<select data-xc="${i}" style="margin-bottom:4px"><option value="">— ${f.cands.length} مرشحين، اختر —</option>${f.cands.map((c,j)=>`<option value="${j}">${esc(c)}</option>`).join("")}</select>`:""}<input data-xv="${i}" value="${esc(f.value)}" placeholder="${ok?"":"لم يُعثر على قيمة"}">${f.note?`<small style="color:#7a4a00">${esc(f.note)}</small>`:""}</span>
+   <span style="font-size:12px;color:#51606e">${cur?esc(cur):"فارغ"}${cur&&f.value&&cur!==f.value?' <span class="tag rev">سيُستبدل</span>':""}</span>
+   <span><input type="checkbox" data-xa="${i}" style="width:auto" ${f.accept?"checked":""}></span></div>`}).join("")}
+  <h3 style="margin:12px 0 4px;font-size:14px">التواريخ (كل تاريخ حدث مستقل: اختر الحقل المقصود بنفسك)</h3>
+  ${X.dates.length?X.dates.map((d,i)=>`<div class="xr ok" data-xd="${i}" style="grid-template-columns:30px 120px 1fr 1fr 80px"><span class="mk g">✓</span><b dir="ltr">${esc(d.value)}</b><span style="font-size:12px">${esc(d.ctx)}</span>
+   <select data-xdt="${i}"><option value="">لا يُكتب</option>${DATE_TARGETS.map(t=>`<option value="${t[0]}" ${d.target===t[0]?"selected":""}>${t[1]}</option>`).join("")}</select>
+   <span><input type="checkbox" data-xda="${i}" style="width:auto" ${d.accept?"checked":""}></span></div>`).join(""):`<div class="xr no"><span class="mk r">✗</span><b>التاريخ</b><span>لم يُعثر على تاريخ</span><span></span><span></span></div>`}
+  <h3 style="margin:12px 0 4px;font-size:14px">بنود مقترحة للمقايسة (كلها تُضاف بعلامة «يحتاج مراجعة»)</h3>
+  ${X.items.length?`<div style="overflow:auto"><table><thead><tr><th></th><th>كود البند</th><th>الوصف</th><th>الوحدة</th><th>الكمية</th><th>سعر الوحدة</th><th>سطر المصدر</th><th>اعتمد</th></tr></thead><tbody>
+   ${X.items.map((it,i)=>`<tr data-xi="${i}"><td><span class="mk ${it.code&&it.qty!==""?"g":"r"}">${it.code&&it.qty!==""?"✓":"✗"}</span></td>
+   <td><input data-ik="code" value="${esc(it.code)}" style="min-width:100px"></td><td><input data-ik="desc" value="${esc(it.desc)}" style="min-width:200px"></td>
+   <td><input data-ik="unit" value="${esc(it.unit)}" style="width:70px"></td><td><input data-ik="qty" value="${esc(it.qty)}" style="width:80px"></td><td><input data-ik="price" value="${esc(it.price)}" style="width:90px"></td>
+   <td style="font-size:11px;color:#51606e;max-width:220px">${esc(it.src)}</td><td><input type="checkbox" data-ik="accept" style="width:auto" ${it.accept?"checked":""}></td></tr>`).join("")}</tbody></table></div>`
+   :`<div class="xr no"><span class="mk r">✗</span><b>البنود</b><span>لم يُعثر على سطر بند (كود + كمية)</span><span></span><span></span></div>`}
+  <div class="row noprint"><button class="pri" id="xConfirm">تأكيد: اكتب المعتمَد فقط في ${wo()?"أمر العمل الحالي":"أمر عمل جديد"}</button>
+   <label style="margin:0"><input type="checkbox" id="xNew" style="width:auto"> في أمر عمل جديد بدلاً من الحالي</label></div>
+  <details><summary>النص المستخرج (للمطابقة مع الورقة)</summary><pre class="raw">${esc(X.raw.slice(0,6000))}</pre></details>`;
+ }
+ return `<div class="card" id="xCard"><h2>رفع PDF ومراجعة الاستخراج</h2>
+  <div class="note" style="background:#eaf2f9;border-color:#b5d0e6;color:#1c3d5a">قراءة PDF تستخدم مكتبة pdf.js من الإنترنت (CDN). أول تحميل يحتاج اتصالاً بالإنترنت، وبعده يعمل المتصفح من الذاكرة المؤقتة إن وُجدت. باقي النظام يعمل بدون إنترنت. القراءة نصية فقط: الملف الممسوح ضوئياً (صورة) لن يعطي نصاً.</div>${body}</div>`;
+}
+function xBind(){
+ const d=$("#drop");
+ if(d){const inp=$("#pdfIn");d.onclick=()=>inp.click();inp.onchange=()=>inp.files[0]&&xHandle(inp.files[0]);
+  ["dragenter","dragover"].forEach(e=>d.addEventListener(e,ev=>{ev.preventDefault();d.classList.add("over")}));
+  ["dragleave","drop"].forEach(e=>d.addEventListener(e,ev=>{ev.preventDefault();d.classList.remove("over")}));
+  d.addEventListener("drop",ev=>{const f=ev.dataTransfer.files[0];if(f)xHandle(f)});}
+ const r=$("#xReset");if(r)r.onclick=()=>{X=null;render()};
+ if(!X||X.status!=="done")return;
+ document.querySelectorAll("[data-xv]").forEach(e=>e.oninput=()=>{X.fields[+e.dataset.xv].value=e.value});
+ document.querySelectorAll("[data-xc]").forEach(e=>e.onchange=()=>{const f=X.fields[+e.dataset.xc];if(e.value!==""){f.value=f.cands[+e.value];xRefresh()}});
+ document.querySelectorAll("[data-xa]").forEach(e=>e.onchange=()=>{X.fields[+e.dataset.xa].accept=e.checked});
+ document.querySelectorAll("[data-xdt]").forEach(e=>e.onchange=()=>{X.dates[+e.dataset.xdt].target=e.value});
+ document.querySelectorAll("[data-xda]").forEach(e=>e.onchange=()=>{X.dates[+e.dataset.xda].accept=e.checked});
+ document.querySelectorAll("#xCard tr[data-xi] [data-ik]").forEach(e=>{const it=X.items[+e.closest("tr").dataset.xi],k=e.dataset.ik;
+  e.addEventListener(k==="accept"?"change":"input",()=>{it[k]=k==="accept"?e.checked:e.value})});
+ $("#xConfirm").onclick=xConfirm;
+ $("#xTickAll").onclick=()=>{X.fields.forEach(f=>f.accept=!!String(f.value).trim());X.items.forEach(i=>i.accept=true);X.dates.forEach(d=>d.accept=!!d.target);xRefresh()};
+ $("#xTickNone").onclick=()=>{X.fields.forEach(f=>f.accept=false);X.items.forEach(i=>i.accept=false);X.dates.forEach(d=>d.accept=false);xRefresh()};
+}
+function xRefresh(){const sc=window.scrollY;render();window.scrollTo(0,sc)}
+function xLoadLib(){
+ return new Promise((res,rej)=>{
+  if(window.pdfjsLib)return res();
+  const s=document.createElement("script");s.src=PDFJS_URL;
+  s.onload=()=>window.pdfjsLib?res():rej(new Error("لم تُحمَّل المكتبة"));
+  s.onerror=()=>rej(new Error("تعذّر تحميل pdf.js. تحقق من الاتصال بالإنترنت (مطلوب في أول مرة فقط)."));
+  document.head.appendChild(s);
+ }).then(()=>fetch(PDFJS_WORKER).then(r=>{if(!r.ok)throw new Error("تعذّر تحميل ملف العامل");return r.text()}).then(t=>{
+  pdfjsLib.GlobalWorkerOptions.workerSrc=URL.createObjectURL(new Blob([t],{type:"text/javascript"}))}));
+}
+async function xHandle(file){
+ if(!/\.pdf$/i.test(file.name)&&file.type!=="application/pdf"){X={status:"error",msg:"الملف ليس PDF"};render();return}
+ X={status:"loading",msg:"جاري تحميل المكتبة وقراءة الملف..."};render();
+ try{
+  await xLoadLib();
+  const buf=await file.arrayBuffer();
+  const pdf=await pdfjsLib.getDocument({data:buf}).promise;
+  const n=Math.min(pdf.numPages,MAX_PAGES),lines=[];
+  for(let p=1;p<=n;p++){
+   X.msg="قراءة الصفحة "+p+" من "+n;
+   if(p%5===1){$("#xCard .note:last-of-type")&&0}
+   const tc=await (await pdf.getPage(p)).getTextContent();
+   lines.push(...xLines(tc.items));
+  }
+  const raw=lines.join("\n");
+  X={status:"done",name:file.name,pages:pdf.numPages,truncated:pdf.numPages>MAX_PAGES,raw,...xParse(lines)};
+  if(!raw.trim())X.raw="(لا يوجد نص قابل للاستخراج. غالباً الملف صورة ممسوحة ضوئياً.)";
+ }catch(e){X={status:"error",msg:String(e.message||e)}}
+ render();
+}
+function xNorm(s){
+ return s.normalize("NFKC").replace(/[\u064B-\u065F\u0670\u0640]/g,"").replace(/[٠-٩]/g,d=>"٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[۰-۹]/g,d=>"۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/\s+/g," ").trim();
+}
+function xLines(items){
+ const rows=[];
+ items.forEach(it=>{if(it.str===undefined||it.str==="")return;const y=Math.round(it.transform[5]/3),x=it.transform[4];
+  let r=rows.find(r=>Math.abs(r.y-y)<=1);if(!r){r={y,c:[]};rows.push(r)}r.c.push({x,w:it.width||0,s:it.str,dir:it.dir})});
+ rows.sort((a,b)=>b.y-a.y);
+ return rows.map(r=>{const c=r.c.sort((a,b)=>a.x-b.x),o=[];
+  c.forEach((a,i)=>{const p=c[i-1];if(p&&a.x-(p.x+p.w)>3&&!/^\s/.test(a.s)&&!/\s$/.test(p.s))o.push({x:a.x,w:0,s:" ",dir:"ltr"});o.push(a)});
+  return xBidi(o)}).filter(Boolean);
+}
+// pdf.js gives glyphs/words in visual (left to right) order. Rebuild logical order for an RTL line:
+// group same-direction atoms into runs, reverse the run order, and reverse atoms inside Arabic runs.
+function xBidi(atoms){
+ const AR=/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/,LT=/[0-9A-Za-z]/;
+ atoms.forEach(a=>{a.t=AR.test(a.s)||(a.dir==="rtl"&&!LT.test(a.s))?"R":LT.test(a.s)?"L":"N"});
+ atoms.forEach((a,i)=>{if(a.t==="N"){const p=atoms[i-1],n=atoms[i+1];a.t=(p&&n&&p.t==="L"&&n.t==="L"&&/^[.,\/\-:]$/.test(a.s.trim()))?"L":"R"}});
+ const runs=[];atoms.forEach(a=>{const l=runs[runs.length-1];if(l&&l.t===a.t)l.a.push(a);else runs.push({t:a.t,a:[a]})});
+ const txt=runs.reverse().map(r=>(r.t==="R"?r.a.slice().reverse():r.a).map(a=>a.s).join("")).join("");
+ return xNorm(txt);
+}
+const UNITS_RE="(?:م٢|م2|م²|م٣|م3|م³|م\\.?ط|م|متر|عدد|مقطوعية|كجم|طن|m2|m3|m|no|ea|nr)";
+function uniq(a){return [...new Set(a)]}
+function xParse(lines){
+ const text=lines.join("\n"),F=[];
+ const after=(labels,valRe)=>{const out=[];lines.forEach(l=>{labels.forEach(lb=>{const re=new RegExp("(?:"+lb+")\\s*[:：\\-]?\\s*("+valRe+")","g");let m;while((m=re.exec(l)))out.push(m[1].trim())})});return uniq(out)};
+ // work order: 9 digits starting with 2
+ let wc=after(["رقم الأمر","رقم امر العمل","أمر العمل","امر العمل","رقم الامر","Work Order","WO"],"2\\d{8}");
+ let note="";
+ if(!wc.length){wc=uniq(text.match(/\b2\d{8}\b/g)||[]);if(wc.length)note="وُجد بدون عنوان «رقم الأمر»: طابقه على الورقة"}
+ F.push({key:"woNo",label:"رقم الأمر",cands:wc,value:wc.length===1?wc[0]:"",note:wc.length>1?"أكثر من مرشح: اختر بنفسك":note});
+ let tc=after(["رمز النوع","النوع","Type"],"\\d{3}");
+ F.push({key:"type",label:"رمز النوع",cands:tc,value:tc.length===1?tc[0]:"",note:tc.length>1?"أكثر من مرشح: اختر بنفسك":""});
+ let cc=after(["رقم العقد","العقد","Contract"],"\\d{8,10}");
+ if(!cc.length){cc=uniq(text.match(/\b44000\d{5}\b/g)||[]);}
+ F.push({key:"contract",label:"العقد",cands:cc,value:cc.length===1?cc[0]:"",note:cc.length>1?"أكثر من مرشح: اختر بنفسك":""});
+ const txtVal="[^:：|\\d][^|]{1,40}?(?=\\s{2,}|\\s(?:رقم|رمز|العقد|المنطقة|المشرف|التاريخ|تاريخ|النوع)|$)";
+ let sv=after(["اسم المشرف","المشرف","مشرف"],txtVal).map(s=>s.trim());
+ F.push({key:"supervisor",label:"المشرف",cands:sv,value:sv.length===1?sv[0]:"",note:sv.length>1?"أكثر من مرشح: اختر بنفسك":""});
+ let rg=after(["المنطقة","القطاع","إدارة","Region"],txtVal).map(s=>s.trim());
+ F.push({key:"region",label:"المنطقة",cands:rg,value:rg.length===1?rg[0]:"",note:rg.length>1?"أكثر من مرشح: اختر بنفسك":""});
+ F.forEach(f=>f.accept=false);
+ // dates: any date in text, with context. Target is never guessed.
+ const dates=[],seen=new Set();
+ lines.forEach(l=>{const re=/\b(\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2}|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})\b/g;let m;
+  while((m=re.exec(l))){const k=m[1]+"|"+l;if(seen.has(k))continue;seen.add(k);dates.push({value:m[1],ctx:l.length>70?l.slice(0,70)+"…":l,target:"",accept:false})}});
+ // line items: code (6-10 digits) + at least one number after it
+ const items=[];
+ const unitRe=new RegExp("^"+UNITS_RE+"$","i");
+ lines.forEach(l=>{
+  let tk=l.split(" ").filter(Boolean);
+  const isCode=t=>/^\d{6,10}$/.test(t)||/^[A-Za-z]{1,3}-?\d{2,5}$/.test(t);
+  if(tk.length>1&&/^\d{1,3}$/.test(tk[0])&&isCode(tk[1]))tk=tk.slice(1); // row index column
+  const ci=tk.findIndex(isCode);if(ci<0)return;
+  const code=tk[ci];if(/^2\d{8}$/.test(code)||/^44000\d{5}$/.test(code))return;
+  const rest=tk.filter((_,i)=>i!==ci);
+  const ui=rest.findIndex(t=>unitRe.test(t));
+  const nums=rest.filter(t=>/^\d[\d,]*\.?\d*$/.test(t)).map(t=>t.replace(/,/g,""));
+  if(ui<0||!nums.length)return; // a line item needs a unit and a number
+  const desc=rest.filter((t,i)=>i!==ui&&!/^\d[\d,]*\.?\d*$/.test(t)).join(" ");
+  // 1 number -> quantity only; 2 numbers -> quantity then unit price; more -> ambiguous, left empty
+  let qty="",price="";
+  if(nums.length===1)qty=nums[0];else if(nums.length===2){qty=nums[0];price=nums[1]}
+  items.push({code,desc,unit:rest[ui],qty,price,src:l.slice(0,120),accept:false});
+ });
+ const totals=uniq(lines.flatMap(l=>{const o=[],re=/(?:الإجمالي|الاجمالي|اجمالي|المجموع|Total)\s*[:：]?\s*(\d[\d,]*\.?\d*)/g;let m;while((m=re.exec(l)))o.push(m[1]);return o}));
+ return{fields:F,dates,items,totals};
+}
+function xConfirm(){
+ let w=$("#xNew")&&$("#xNew").checked?null:wo();
+ const accF=X.fields.filter(f=>f.accept&&String(f.value).trim()!==""),accD=X.dates.filter(d=>d.accept&&d.target),accI=X.items.filter(i=>i.accept);
+ const dNoTarget=X.dates.filter(d=>d.accept&&!d.target).length;
+ if(dNoTarget){alert("تاريخ معتمد بلا حقل مقصود. اختر الحقل أو ألغِ الاعتماد.");return}
+ if(!accF.length&&!accD.length&&!accI.length){alert("لم تعتمد أي قيمة. علّم «اعتمد» على ما راجعته على الورقة.");return}
+ if(!w){w=newWO();db.wos.unshift(w);cur=w.id}
+ const lockBOQ=w.stage>=CERT_IDX&&!w.certCancelled;
+ if(accI.length&&lockBOQ){alert("المقايسة مقفلة لأن الشهادة صدرت. ألغِ الشهادة أولاً أو ألغِ اعتماد البنود.");return}
+ const over=accF.filter(f=>String(w[f.key]).trim()&&String(w[f.key]).trim()!==String(f.value).trim()).map(f=>f.label+": «"+w[f.key]+"» ← «"+f.value+"»")
+  .concat(accD.filter(d=>w[d.target]&&w[d.target]!==xIso(d.value)).map(d=>"تاريخ: «"+w[d.target]+"» ← «"+xIso(d.value)+"»"));
+ if(over.length&&!confirm("سيُستبدل ما يلي:\n- "+over.join("\n- ")+"\n\nمتابعة؟"))return;
+ accF.forEach(f=>{w[f.key]=String(f.value).trim()});
+ accD.forEach(d=>{const v=xIso(d.value);if(v)w[d.target]=v});
+ accI.forEach(i=>w.items.push({id:uid(),code:i.code,desc:i.desc,unit:UNITS.includes(i.unit)?i.unit:"",qty:i.qty,price:i.price,review:true,note:"مقترح آلياً من "+X.name+(UNITS.includes(i.unit)?"":" (الوحدة المقروءة: "+i.unit+")")}));
+ logit(w,"اعتماد استخراج من "+X.name+": "+accF.length+" حقل، "+accD.length+" تاريخ، "+accI.length+" بند (اقتراح آلي بعد مراجعة المستخدم)");
+ if(accF.length||accD.length||accI.length)w.review=true,w.reviewNote=w.reviewNote||"بيانات جاءت من قراءة آلية: راجعها على الورقة";
+ save();X=null;render();
+}
+function xIso(s){let m=s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);if(!m){m=s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);if(!m)return"";m=[0,m[3],m[2],m[1]]}
+ const p=n=>String(n).padStart(2,"0");if(+m[2]<1||+m[2]>12||+m[3]<1||+m[3]>31)return"";return m[1]+"-"+p(m[2])+"-"+p(m[3])}
+
+/* ---------- النموذج الرسمي: Excel فقط، بلا شعار أو اسم شركة ---------- */
+function officialExcel(){
+ const w=wo();if(!w){alert("اختر أمر عمل أو أنشئه أولاً.");return}
+ const c=calc(w),e=esc,td="border:1px solid #444;padding:4px;",th=td+"background:#e6ecf2;font-weight:bold;";
+ const kv=[["رقم الأمر",w.woNo],["رمز النوع",w.type],["العقد",w.contract],["المشرف",w.supervisor],["المنطقة",w.region]].concat(DATES.filter(d=>w[d[0]]).map(d=>[d[1],w[d[0]]]));
+ const rows=w.items.map((i,n)=>[n+1,i.code,i.desc,i.unit,i.qty,i.price,itemTotal(i)===null?"":itemTotal(i)]);
+ const blank=n=>Array.from({length:n},()=>`<tr><td style="${td}">&nbsp;</td><td style="${td}">&nbsp;</td></tr>`).join("");
+ const html=`<html xmlns:x="urn:schemas-microsoft-com:office:excel" dir="rtl"><head><meta charset="utf-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>أمر العمل</x:Name><x:WorksheetOptions><x:DisplayRightToLeft/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head><body dir="rtl">
+ <table style="border-collapse:collapse">${kv.map(r=>`<tr><td style="${th}">${e(r[0])}</td><td style="${td}">${e(r[1])}</td></tr>`).join("")}</table><br>
+ <table style="border-collapse:collapse"><tr>${["م","كود البند","الوصف","الوحدة","الكمية","سعر الوحدة","الإجمالي"].map(x=>`<td style="${th}">${x}</td>`).join("")}</tr>
+ ${rows.map(r=>`<tr>${r.map(x=>`<td style="${td}">${e(x)}</td>`).join("")}</tr>`).join("")}</table><br>
+ <table style="border-collapse:collapse">
+  <tr><td style="${th}">المجموع الفرعي</td><td style="${td}">${c.sub===null?"":c.sub}</td></tr>
+  <tr><td style="${th}">الخصم %</td><td style="${td}">${e(w.discount)}</td></tr>
+  <tr><td style="${th}">الضريبة %</td><td style="${td}">${e(w.vat)}</td></tr>
+  <tr><td style="${th}">الإجمالي المحسوب</td><td style="${td}">${c.fin===null?"":c.fin}</td></tr></table><br>
+ <table style="border-collapse:collapse"><tr><td style="${th}" colspan="2">المواصفات المطلوبة</td></tr>${blank(5)}</table><br>
+ <table style="border-collapse:collapse"><tr><td style="${th}">السعر النهائي</td><td style="${td}">&nbsp;</td></tr></table></body></html>`;
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+html],{type:"application/vnd.ms-excel"}));
+ a.download="order-"+(w.woNo||"draft")+".xls";document.body.appendChild(a);a.click();a.remove();
+}
+
 /* ---------- export ---------- */
 function csvCell(v){v=v===null||v===undefined?"":String(v);return /[",\n;]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}
 function exportCsv(){
@@ -394,7 +616,7 @@ R.push([]);R.push(["حزمة المستندات","المتبقي: "+docsRemainin
  a.download="BOQ-"+(w.woNo||"draft")+"-"+(w.type||"x")+".csv";document.body.appendChild(a);a.click();a.remove();
 }
 
-$("#bNew").onclick=addWO;$("#bCsv").onclick=exportCsv;$("#bPrint").onclick=()=>window.print();
+$("#bNew").onclick=addWO;$("#bCsv").onclick=exportCsv;$("#bOff").onclick=officialExcel;$("#bPrint").onclick=()=>window.print();
 $("#q").oninput=renderList;
 if(db.wos.length)cur=db.wos[0].id;
 render();
