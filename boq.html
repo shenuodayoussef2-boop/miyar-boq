@@ -3392,7 +3392,7 @@ liveTotals=function(w){
 (function(){
 "use strict";
 var Q=function(s,r){return (r||document).querySelector(s)};
-var v14Last="", v14CertMapped=true;
+var v14Last="", v14CertMapped=true, v14Msg=null;
 
 /* --- 0) تطبيع أوامر العمل القادمة من نسخ أقدم أو من نسخة احتياطية قديمة --- */
 function v14norm(){
@@ -3437,17 +3437,20 @@ function v14HtmlGrid(text){
 }
 
 /* --- 2) عرض الرسائل: شريط أعلى الشاشة + نص داخل بطاقة الاستيراد --- */
-function v14banner(kind,html){
+function v14paint(){
+  if(!v14Msg) return;
   var main=Q("#main"); if(!main) return;
   var b=Q("#v14banner");
   if(!b){ main.insertAdjacentHTML("afterbegin",'<div class="card noprint" id="v14banner"></div>'); b=Q("#v14banner") }
+  var kind=v14Msg.kind;
   var c=kind==="err"?["#fdecea","#e6b5b0","#7a1c15"]:(kind==="ok"?["#f1faf4","#b9e0c6","#1b4d2c"]:["#eaf2f9","#b5d0e6","#1c3d5a"]);
   b.style.cssText="background:"+c[0]+";border:1px solid "+c[1]+";color:"+c[2]+";border-radius:10px;padding:10px 14px;margin:0 0 10px;line-height:1.9;font-size:13px";
   b.innerHTML='<div style="display:flex;gap:10px;align-items:flex-start;justify-content:space-between">'
-    +'<div>'+html+'</div>'
+    +'<div>'+v14Msg.html+'</div>'
     +'<button type="button" id="v14x" class="noprint" style="font-size:11px;padding:2px 8px;white-space:nowrap">إخفاء</button></div>';
-  var x=Q("#v14x"); if(x) x.onclick=function(){ b.remove() };
+  var x=Q("#v14x"); if(x) x.onclick=function(){ v14Msg=null; b.remove() };
 }
+function v14banner(kind,html){ v14Msg={kind:kind,html:html}; v14paint() }
 function v14tech(e,where){
   try{ console.error("[miyar] "+(where||"")+" ", e) }catch(_){}
 }
@@ -3458,12 +3461,30 @@ function v14note(kind,html){
   v14banner(kind,html);
 }
 
+/* --- 2ب) توجيه الملف إلى بطاقته الصحيحة --- */
+function v14scroll(id){
+  var c=Q("#"+id); if(c) try{ c.scrollIntoView({block:"center"}) }catch(e){}
+}
+function v14goImport(){ try{ TAB="tools"; render() }catch(e){ v14tech(e,"go-import") } v14scroll(Q("#impCard")?"impCard":"v14impCard") }
+function v14goPdf(){ try{ TAB="tools"; render() }catch(e){ v14tech(e,"go-pdf") } v14scroll("xCard") }
+async function v14toPdf(file){
+  v14banner("info","«"+esc(file.name)+"» ملف PDF، فقراءته في بطاقة «رفع PDF ومراجعة الاستخراج» في تبويب «أدوات». نقلته إليها.");
+  try{ await xHandle(file) }catch(e){ v14tech(e,"route-pdf") }
+  v14goPdf();
+}
+async function v14toImport(file){
+  v14banner("info","«"+esc(file.name)+"» ملف Excel/CSV، فاستيراده من بطاقة «استيراد ملف Excel / CSV» في تبويب «أدوات». نقلته إليها.");
+  try{ await impLoad(file) }catch(e){ v14tech(e,"route-import") }
+  v14goImport();
+}
+
 /* --- 3) قراءة الملف --- */
 impLoad=async function(file){
   IMPMSG=""; IMP=null; v14CertMapped=true;
   if(!file){ v14note("err","لم يُختَر أي ملف."); return }
   var nm=String(file.name||"ملف");
   try{
+    if(/\.pdf$/i.test(nm)){ await v14toPdf(file); return }
     var table=null, book=null;
     if(/\.csv$/i.test(nm)){
       table=csvTable(await file.text());
@@ -3486,6 +3507,7 @@ impLoad=async function(file){
         return;
       }else{
         var text=new TextDecoder("utf-8").decode(u8);
+        if(/^%PDF/i.test(text.slice(0,5))){ await v14toPdf(file); return }
         if(/<table[\s>]/i.test(text)){
           table=v14HtmlGrid(text);
           if(!table){ v14note("err","<b>"+esc(nm)+"</b> صفحة ويب بلا جدول بيانات. احفظه من Excel بصيغة .xlsx."); return }
@@ -3556,9 +3578,9 @@ impAutoApply=function(){
 function v14card(){
   return '<div class="card noprint" id="v14impCard">'
     +'<h2>استيراد ملف Excel / CSV</h2>'
-    +'<div class="note">أفلِت الملف هنا أو اختره. يُقرأ داخل المتصفح ولا يُرسل لأي خادم. الصيغ المقروءة: .xlsx، .xlsm، .csv، و.xls إن كان جدولًا مصدَّرًا كصفحة ويب.</div>'
+    +'<div class="note">أفلِت الملف هنا أو اختره. يُقرأ داخل المتصفح ولا يُرسل لأي خادم. الصيغ المقروءة: .xlsx، .xlsm، .csv، .xls إن كان جدولًا مصدَّرًا كصفحة ويب، و.pdf (يُقرأ في بطاقة PDF).</div>'
     +'<div id="v14drop" class="drop">أفلِت الملف هنا أو اضغط للاختيار</div>'
-    +'<input type="file" id="v14in" accept=".xlsx,.xlsm,.xls,.csv" style="display:none">'
+    +'<input type="file" id="v14in" accept=".xlsx,.xlsm,.xls,.csv,.pdf" style="display:none">'
     +'<div id="v14msg"></div></div>';
 }
 function v14bind(){
@@ -3595,7 +3617,8 @@ render=function(){
     }
   }
   try{
-    var inp=Q("#impIn"); if(inp) inp.setAttribute("accept",".xlsx,.xlsm,.xls,.csv");
+    v14paint();
+    var inp=Q("#impIn"); if(inp) inp.setAttribute("accept",".xlsx,.xlsm,.xls,.csv,.pdf");
     var main=Q("#main");
     if(main&&!Q("#impCard")&&!Q("#v14impCard")){
       main.insertAdjacentHTML("afterbegin",v14card());
@@ -3608,7 +3631,26 @@ render=function(){
 /* --- 8) PDF: لا يبقى على «جاري القراءة» بلا نتيجة --- */
 var V14_XHANDLE=xHandle;
 xHandle=async function(file){
-  try{ await V14_XHANDLE(file) }
+  var isPdf=/\.pdf$/i.test(String(file&&file.name||""));
+  if(!isPdf&&file&&file.size>3){
+    try{ var head=await file.slice(0,5).text(); isPdf=/^%PDF/i.test(head) }catch(e){ v14tech(e,"pdf-head") }
+  }
+  if(!isPdf){ await v14toImport(file); return }
+  try{
+    await V14_XHANDLE(file);
+    try{
+      if(X&&X.status==="done"){
+        var found=(X.fields||[]).filter(function(f){return f.cands&&f.cands.length}).length;
+        var items=(X.items||[]).length;
+        if(!found&&!items){
+          v14banner("info","قرأتُ «"+esc(file.name)+"» ("+X.pages+" صفحة)، لكنه لا يبدو أمر عمل: لم أجد رقم أمر ولا بنود مقايسة.<br>"
+            +"إن كان دليلًا أو تقريرًا فلا شيء يُستورد منه؛ وأمر العمل يُستورد من سجل Excel أو CSV.");
+        }else{
+          v14banner("ok","قرأتُ «"+esc(file.name)+"»: "+X.pages+" صفحة، ووُجد "+found+" من "+(X.fields||[]).length+" حقلًا"+(items?"، و"+items+" بندًا مقترحًا":"")+".<br>راجع القيم وعلّم «اعتمد» ثم أكّد.");
+        }
+      }
+    }catch(e2){ v14tech(e2,"pdf-banner") }
+  }
   catch(e){
     v14tech(e,"pdf");
     X={status:"error",msg:"تعذّرت قراءة الملف."};
