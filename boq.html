@@ -3675,5 +3675,328 @@ try{ render() }catch(e){ v14tech(e,"boot-render") }
 })();
 </script>
 
+<script>
+/* v15: Arabic PDF extraction. Two fixes: pdf.js space items and word gaps broke
+   the reconstructed lines, and the old matcher only looked AFTER a label while
+   Arabic forms put the value before it. Falls back to the previous parser. */
+(function(){
+/* v15 line reconstruction: pdf.js emits one space item whose width spans the whole gap,
+   and real word gaps are narrower than the old 3pt threshold. */
+function xLines15(items){
+  const rows=[];
+  items.forEach(it=>{
+    if(it.str===undefined||it.str===null)return;
+    if(!String(it.str).trim())return;           /* drop whitespace-only items */
+    try{window.__v15chars=(window.__v15chars||0)+String(it.str).length}catch(_){}
+    const y=Math.round(it.transform[5]/3), x=it.transform[4];
+    const h=Math.abs(it.height||it.transform[3]||9)||9;
+    let r=rows.find(r=>Math.abs(r.y-y)<=1);
+    if(!r){r={y,c:[]};rows.push(r)}
+    r.c.push({x,w:it.width||0,s:it.str,h,dir:it.dir});
+  });
+  rows.sort((a,b)=>b.y-a.y);
+  return rows.map(r=>{
+    const c=r.c.sort((a,b)=>a.x-b.x),o=[];
+    c.forEach((a,i)=>{
+      const p=c[i-1];
+      if(p){
+        const h=Math.max(a.h||9,p.h||9);
+        const thr=Math.max(1.2,0.16*h);
+        const gap=a.x-(p.x+p.w);
+        if(gap>thr&&!/^\s/.test(a.s)&&!/\s$/.test(p.s))o.push({x:a.x,w:0,s:" ",dir:"ltr"});
+      }
+      o.push(a);
+    });
+    return xBidi(o);
+  }).filter(Boolean);
+}
+
+/* v15: tolerant PDF field extraction for Arabic work orders.
+   Same return shape as xParse: {fields,dates,items,totals}. */
+var X15_LABELS={
+  woNo:["رقم أمر العمل","أمر عمل رقم","رقم امر العمل","امر عمل رقم","أمر العمل","امر العمل","رقم الأمر","رقم الامر","رقم أمر","Work Order No","Work Order","WO No","W.O.","WO"],
+  type:["رمز النوع","نوع العمل","نوع المقايسة","نوع الأمر","نوع الامر","النوع","Type Code","Type"],
+  contract:["رقم العقد","رقم الاتفاقية","الاتفاقية","العقد","Contract No","Contract"],
+  supervisor:["اسم المشرف","المهندس المشرف","المشرف","مشرف","Supervisor"],
+  region:["المنطقة","القطاع","الإدارة","الادارة","إدارة","Region","Area"]
+};
+var X15_AR=/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+function x15norm(s){return String(s||"").normalize("NFKC")
+  .replace(/[\u064B-\u065F\u0670\u0640]/g,"")
+  .replace(/[٠-٩]/g,function(d){return String("٠١٢٣٤٥٦٧٨٩".indexOf(d))})
+  .replace(/[۰-۹]/g,function(d){return String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))})
+  .replace(/\s+/g," ").trim()}
+function x15variants(s){
+  var a=x15norm(s);
+  var glue=a.replace(/([\u0600-\u06FF])(\d)/g,"$1 $2").replace(/(\d)([\u0600-\u06FF])/g,"$1 $2");
+  var tight=glue.replace(/(\d)\s+(?=\d)/g,"$1");
+  return [a,glue,tight].filter(function(v,i,arr){return arr.indexOf(v)===i});
+}
+function x15uniq(a){var o=[],s={};a.forEach(function(v){if(!s[v]){s[v]=1;o.push(v)}});return o}
+function x15prune(list){
+  var out=list.filter(function(c,i){
+    return !list.some(function(d,j){return j!==i&&d.length<c.length&&c.indexOf(d)===0});
+  });
+  return out.length?out:list;
+}
+/* all numbers matching re, with their char index, across the line variants */
+function x15nums(variants,re){
+  var out=[];
+  variants.forEach(function(v){var m;re.lastIndex=0;while((m=re.exec(v))){out.push({v:m[1],i:m.index})}});
+  return out;
+}
+function x15pick(variants,labels,re,maxLen){
+  /* returns {cands:[...], note} picking numbers closest to any label occurrence */
+  var hits=[];
+  variants.forEach(function(v){
+    labels.forEach(function(lb){
+      var from=0,idx;
+      while((idx=v.indexOf(lb,from))>=0){
+        var near=x15nums([v],re).map(function(n){return {v:n.v,d:Math.abs(n.i-idx)}})
+          .filter(function(n){return n.d<=(maxLen||60)});
+        hits=hits.concat(near);
+        from=idx+lb.length;
+      }
+    });
+  });
+  hits.sort(function(a,b){return a.d-b.d});
+  var cands=x15uniq(hits.map(function(h){return h.v}));
+  return {cands:cands,note:""};
+}
+function x15textBoth(variants,labels,stopLabels){
+  var out=[];
+  variants.forEach(function(v){
+    labels.forEach(function(lb){
+      var from=0,idx;
+      while((idx=v.indexOf(lb,from))>=0){
+        var rest=v.slice(idx+lb.length);
+        var cut=rest.length;
+        Object.keys(stopLabels).forEach(function(k){stopLabels[k].forEach(function(sl){
+          var j=rest.indexOf(sl); if(j>=0&&j<cut)cut=j; })});
+        var seg=rest.slice(0,cut).replace(/^[\s:：\-—–]+/,"").replace(/[\s:：\-—–]+$/,"").trim();
+        if(seg&&seg.length<=60&&X15_AR.test(seg)&&!/[0-9]/.test(seg)&&!/[:：|]/.test(seg))out.push(seg);
+        var pre=v.slice(0,idx),cut2=0;
+        Object.keys(stopLabels).forEach(function(k){stopLabels[k].forEach(function(sl){
+          var j=pre.lastIndexOf(sl); if(j>=0){var e=j+sl.length; if(e>cut2)cut2=e;} })});
+        var seg2=pre.slice(cut2).replace(/^[\s:：\-—–]+/,"").replace(/[\s:：\-—–]+$/,"").trim();
+        if(seg2&&seg2.length<=60&&X15_AR.test(seg2)&&!/[0-9]/.test(seg2)&&!/[:：|]/.test(seg2))out.push(seg2);
+        from=idx+lb.length;
+      }
+    });
+  });
+  return x15uniq(out);
+}
+function x15textAfter(variants,labels,stopLabels){
+  var out=[];
+  variants.forEach(function(v){
+    labels.forEach(function(lb){
+      var from=0,idx;
+      while((idx=v.indexOf(lb,from))>=0){
+        var rest=v.slice(idx+lb.length).replace(/^[\s:：\-—–]+/,"");
+        /* cut at the next label of any field, or at a long digit run */
+        var cut=rest.length;
+        Object.keys(stopLabels).forEach(function(k){stopLabels[k].forEach(function(sl){
+          var j=rest.indexOf(sl); if(j>0&&j<cut)cut=j;
+        })});
+        var seg=rest.slice(0,cut).replace(/\s{2,}.*$/,"").trim();
+        seg=seg.replace(/[\s:：\-—–]+$/,"").trim();
+        if(seg&&seg.length<=60&&X15_AR.test(seg)&&!/[0-9]/.test(seg)&&!/[:：|]/.test(seg))out.push(seg);
+        from=idx+lb.length;
+      }
+    });
+  });
+  return x15uniq(out);
+}
+function x15vocabMatch(cands,vocab){
+  if(!vocab||!vocab.length)return null;
+  var nv=vocab.map(function(x){return {raw:x,n:x15norm(x)}}).filter(function(x){return x.n.length>1});
+  for(var i=0;i<cands.length;i++){
+    var c=x15norm(cands[i]);
+    for(var j=0;j<nv.length;j++){ if(c.indexOf(nv[j].n)>=0||nv[j].n.indexOf(c)>=0) return nv[j].raw }
+  }
+  return null;
+}
+function xParse15(lines,opts){
+  opts=opts||{};
+  var vocab={supervisor:opts.consultants||[],region:opts.branches||[]};
+  var V=lines.map(x15variants);
+  var flat=[];
+  V.forEach(function(v){flat=flat.concat(v)});
+  var text=x15norm(lines.join(" "));
+  var F=[];
+  function field(key,label,re,maxLen,globalRe){
+    var best={cands:[],note:""};
+    /* 1) same line as the label */
+    lines.forEach(function(_,i){ var r=x15pick(V[i],X15_LABELS[key],re,maxLen); if(r.cands.length&&!best.cands.length)best=r });
+    /* 2) any line, if the label exists somewhere but numbers sit on the next line */
+    if(!best.cands.length){
+      for(var i=0;i<lines.length;i++){
+        var has=X15_LABELS[key].some(function(lb){return V[i].some(function(v){return v.indexOf(lb)>=0})});
+        if(!has)continue;
+        for(var k=i+1;k<Math.min(i+3,lines.length);k++){
+          var anyLabel=Object.keys(X15_LABELS).some(function(kk){return X15_LABELS[kk].some(function(lb){return V[k].some(function(v){return v.indexOf(lb)>=0})})});
+          if(anyLabel)break;
+          var r2=x15pick(V[k],[""],re,maxLen);
+          if(r2.cands.length){best={cands:r2.cands,note:"وُجد في السطر التالي للتسمية"};break}
+        }
+        if(best.cands.length)break;
+      }
+    }
+    /* 3) document-wide fallback on a strong number shape */
+    var note=best.note;
+    if(!best.cands.length&&globalRe){
+      var g=[];var m;globalRe.lastIndex=0;
+      flat.forEach(function(v){var mm;globalRe.lastIndex=0;while((mm=globalRe.exec(v)))g.push(mm[1])});
+      g=x15uniq(g);
+      if(g.length){best.cands=g;note="وُجد بلا عنوان التسمية: طابقه على الورقة"}
+    }
+    var value=best.cands.length===1?best.cands[0]:"";
+    F.push({key:key,label:label,cands:best.cands,value:value,
+      note:best.cands.length>1?"أكثر من مرشح: اختر بنفسك":(best.cands.length?note:"لم يُعثر في الملف؛ املأه من الورقة"),accept:false});
+  }
+  field("woNo","رقم الأمر",/(?:^|\D)(2\d{8})(?!\d)/g,80,/(?:^|\D)(2\d{8})(?!\d)/g);
+  field("type","رمز النوع",/(?:^|\D)(\d{1,3})(?!\d)/g,40,null);
+  field("contract","العقد",/(?:^|\D)(4\d{7,9})(?!\d)/g,80,/(?:^|\D)(44000\d{5})(?!\d)/g);
+  /* free text fields: nearest Arabic segment, then match against the app's own lists */
+  ["supervisor","region"].forEach(function(key){
+    var cands=x15textBoth(flat,X15_LABELS[key],X15_LABELS).filter(function(s){return !/^\d+$/.test(s)});
+    var hit=x15vocabMatch(cands,vocab[key]);
+    cands=x15prune(cands);
+    var list=hit?[hit].concat(cands.filter(function(c){return c!==hit})):cands;
+    var value=list.length===1?list[0]:"";
+    F.push({key:key,label:key==="supervisor"?"المشرف":"المنطقة",cands:list,value:value,
+      note:list.length>1?"أكثر من مرشح: اختر بنفسك":(list.length?(hit?"طوبق على قائمة التطبيق":""):"لم يُعثر في الملف؛ املأه من الورقة"),accept:false});
+  });
+  /* dates: unchanged behaviour, every date offered with its line */
+  var dates=[],seen={};
+  lines.forEach(function(l){
+    var re=/\b(\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2}|\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})\b/g,m;
+    while((m=re.exec(l))){var k=m[1]+"|"+l;if(seen[k])continue;seen[k]=1;
+      dates.push({value:m[1],ctx:l.length>70?l.slice(0,70)+"…":l,target:"",accept:false})}
+  });
+  /* items: a row needs a code-like token, a unit and at least one number */
+  var items=[];
+  var unitRe=new RegExp("^"+UNITS_RE+"$","i");
+  lines.forEach(function(l){
+    var tk=l.split(" ").filter(Boolean);
+    var longCode=function(t){return /^\d{6,10}$/.test(t)||/^[A-Za-z]{1,3}-?\d{3,6}$/.test(t)};
+    var anyCode=function(t){return /^\d{1,10}$/.test(t)||/^[A-Za-z]{1,3}-?\d{1,6}$/.test(t)};
+    var ui=-1;for(var j=0;j<tk.length;j++){if(unitRe.test(tk[j])){ui=j;break}}
+    if(ui<0)return;
+    var ci=-1;
+    for(var i=0;i<tk.length;i++){if(i!==ui&&longCode(tk[i])&&!/^2\d{8}$/.test(tk[i])&&!/^44000\d{5}$/.test(tk[i])){ci=i;break}}
+    if(ci<0){for(var i2=0;i2<tk.length;i2++){if(i2!==ui&&anyCode(tk[i2])&&!/^2\d{8}$/.test(tk[i2])&&!/^44000\d{5}$/.test(tk[i2])){ci=i2;break}}}
+    if(ci<0)return;
+    var code=tk[ci];
+    var isNum=function(t){return /^\d[\d,]*\.?\d*$/.test(t)};
+    var qty="",qi=-1;
+    var leftNum=(ui>0&&isNum(tk[ui-1]))?ui-1:-1;
+    var rightNum=(ui+1<tk.length&&isNum(tk[ui+1]))?ui+1:-1;
+    if(leftNum>=0&&rightNum<0){qty=tk[leftNum];qi=leftNum}
+    else if(rightNum>=0&&leftNum<0){qty=tk[rightNum];qi=rightNum}
+    /* numbers on both sides of the unit: the row is mirrored, so leave the quantity
+       for the user to confirm rather than guess */
+    var nums=[];tk.forEach(function(t,k){if(k!==ci&&k!==qi&&isNum(t))nums.push(t.replace(/,/g,""))});
+    var price=nums.length===1?nums[0]:"";
+    var desc=tk.filter(function(t,k){return k!==ci&&k!==ui&&k!==qi&&!isNum(t)}).join(" ");
+    items.push({code:code,desc:desc,unit:tk[ui],qty:qty.replace(/,/g,""),price:price,src:l.slice(0,120),accept:false});
+  });
+  var totals=x15uniq(lines.flatMap(function(l){
+    var o=[],re=/(?:الإجمالي|الاجمالي|اجمالي|المجموع|Total)\s*[:：]?\s*(\d[\d,]*\.?\d*)/g,m;
+    while((m=re.exec(l)))o.push(m[1]);
+    return o}));
+  return {fields:F,dates:dates,items:items,totals:totals};
+}
+
+
+var _xLines = (typeof xLines==="function")?xLines:null;
+xLines = function(items){
+  try{
+    window.__v15p=(window.__v15p||0)+1;
+    var chars=0;
+    try{ items.forEach(function(it){ if(it.str&&String(it.str).trim()) chars+=String(it.str).length }) }catch(_){}
+    window.__v15pages=window.__v15pages||[]; window.__v15pages[window.__v15p-1]=chars;
+  }catch(_){}
+  try{ return xLines15(items) }
+  catch(e){ try{ v14tech&&v14tech(e,"v15-lines") }catch(_){} return _xLines?_xLines(items):[] }
+};
+function v15vals(k){ var seen={},arr=[]; try{ (db.reg||[]).forEach(function(r){ var v=String(r[k]||"").trim(); if(v&&!seen[v]){seen[v]=1;arr.push(v)} }) }catch(e){} return arr.slice(0,400) }
+var _xParse = (typeof xParse==="function")?xParse:null;
+xParse = function(lines){
+  try{
+    var r=xParse15(lines,{consultants:v15vals("cons"),branches:v15vals("branch")});
+    if(r&&r.fields&&r.fields.length===5) return r;
+  }catch(e){ try{ v14tech&&v14tech(e,"v15-parse") }catch(_){} }
+  return _xParse?_xParse(lines):{fields:[],dates:[],items:[],totals:[]};
+};
+function v15summary(){
+  var pages=window.__v15pages||[],txt=0,img=0;
+  pages.forEach(function(c){ if(c>=20)txt++; else img++ });
+  var found=[],missing=[];
+  (X&&X.fields||[]).forEach(function(f){ (f.cands&&f.cands.length?found:missing).push(f.label) });
+  function arN(n){ if(n===1)return "صفحة واحدة"; if(n===2)return "صفحتان"; if(n>=3&&n<=10)return n+" صفحات"; return n+" صفحة" }
+  var out=["الملف "+arN(pages.length)+": "+arN(txt)+" نصية"+(img?("، و"+arN(img)+" ممسوحة بلا نص"):"")+"."];
+  if(found.length)out.push("قُرئ: "+found.join("، ")+".");
+  if(missing.length)out.push("لم يُقرأ: "+missing.join("، ")+" — اكتبها من الصورة أو من سجلك قبل إنشاء الأمر.");
+  if(X&&X.fields&&!(X.items||[]).length)out.push("لا بنود مقايسة في الملف.");
+  return out.join(" ");
+}
+function v15bindTyped(){
+  try{
+    document.querySelectorAll("[data-xv]").forEach(function(el){
+      if(el.__v15bound)return; el.__v15bound=1;
+      el.addEventListener("input",function(){
+        var i=+el.dataset.xv;
+        if(!X||!X.fields||!X.fields[i])return;
+        X.fields[i].value=el.value;
+        X.fields[i].accept=!!String(el.value).trim();
+        var cb=document.querySelector('[data-xa="'+i+'"]');
+        if(cb)cb.checked=X.fields[i].accept;
+      });
+    });
+  }catch(e){}
+}
+function v15paintSum(){
+  try{
+    var card=document.getElementById("xCard");
+    if(card&&X&&X.status==="done"&&X.v15sum&&!card.querySelector(".v15sum")){
+      var d=document.createElement("div");
+      d.className="note v15sum";
+      d.style.cssText="background:#fff8e1;border:1px solid #e0c98a;color:#4a3c12;padding:8px 10px;margin:8px 0;line-height:1.7";
+      d.textContent=X.v15sum;
+      card.insertBefore(d,card.firstChild);
+    }
+    v15bindTyped();
+  }catch(e){}
+}
+var _render=(typeof render==="function")?render:null;
+if(_render){
+  render=function(){
+    var r=_render.apply(null,arguments);
+    try{ v15paintSum() }catch(e){}
+    return r;
+  };
+}
+var _xHandle = (typeof xHandle==="function")?xHandle:null;
+if(_xHandle){
+  xHandle = async function(file){
+    window.__v15p=0; window.__v15pages=[]; window.__v15chars=0;
+    var r=await _xHandle(file);
+    try{
+      if(X&&X.status==="done"){
+        if((window.__v15chars||0)<40){
+          X={status:"error",msg:"«"+String((file&&file.name)||"الملف")+"» صفحاته صور ممسوحة بلا نص، فلا يمكن قراءة حقوله داخل المتصفح. أخرجه من مصدره PDF نصي، أو أدخل بيانات أمر العمل يدويًا."};
+        }else{
+          X.v15sum=v15summary();
+        }
+        render();
+      }
+    }catch(e){ try{ v14tech&&v14tech(e,"v15-scan") }catch(_){} }
+    return r;
+  };
+}
+})();
+
+</script>
 </body>
 </html>
