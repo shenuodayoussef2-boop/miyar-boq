@@ -3380,19 +3380,37 @@ liveTotals=function(w){
 
 </script>
 <script>
-/* ===== v14 — رفع الملفات: لا صمت بعد الرفع =====
-   الغرض: كل ملف يُرفع ينتهي إما بنتيجة مكتوبة أو رسالة خطأ عربية ظاهرة.
-   1) قراءة ملفات .xls المصدَّرة كجدول ويب (ومنها ملفات حكومية كثيرة).
-   2) رسالة عربية صريحة لملف Excel القديم الثنائي (.xls) ولأي ملف غير مقروء.
-   3) بطاقة نتيجة بعد كل استيراد: كم سطرًا دخل، وكم أمر عمل أُنشئ، ولماذا لم يُنشأ غيره.
-   4) بطاقة استيراد ظاهرة في كل الشاشات، لا داخل تبويب «أدوات» فقط.
-   5) لا يبقى ملف PDF عالقًا على «جاري القراءة» بلا نتيجة.
+/* ===== v14 — رفع الملفات: لا صمت، ولا رسالة إنجليزية للمستخدم =====
+   1) كل ملف يُرفع ينتهي بنتيجة عربية مكتوبة أو رسالة خطأ عربية واضحة.
+   2) قراءة ملفات .xls المصدَّرة كجدول ويب (ومنها النموذج الرسمي للنظام).
+   3) ملف Excel القديم الثنائي (.xls) يُشرح للمستخدم كيف يحوّله.
+   4) بطاقة نتيجة بعد كل استيراد: كم سطرًا دخل، وكم أمر عمل أُنشئ، ولماذا لم يُنشأ غيره.
+   5) بطاقة استيراد ظاهرة في كل الشاشات لا داخل تبويب «أدوات» فقط.
+   6) تحمّل أي أمر عمل قديم ناقص الحقول (بلا cert أو items) بدل أن تنهار الشاشة.
+   7) أي خطأ غير متوقع يظهر بجملة عربية واحدة؛ التفاصيل التقنية في الكونسول فقط.
 */
 (function(){
 "use strict";
 var Q=function(s,r){return (r||document).querySelector(s)};
-var v14Last="";
-var v14Last="";
+var v14Last="", v14CertMapped=true;
+
+/* --- 0) تطبيع أوامر العمل القادمة من نسخ أقدم أو من نسخة احتياطية قديمة --- */
+function v14norm(){
+  try{
+    if(typeof db==="undefined"||!db) return;
+    (db.wos||[]).forEach(function(w){
+      if(!w||typeof w!=="object") return;
+      if(!w.cert||typeof w.cert!=="object") w.cert={};
+      if(!Array.isArray(w.items)) w.items=[];
+      if(!Array.isArray(w.rows)) w.rows=[];
+      if(!Array.isArray(w.mats)) w.mats=[];
+      if(!Array.isArray(w.log)) w.log=[];
+      if(!Array.isArray(w.edits)) w.edits=[];
+      if(!w.act300||typeof w.act300!=="object") w.act300={};
+      if(!w.docs||typeof w.docs!=="object") w.docs=null;
+    });
+  }catch(e){ try{console.error("[miyar] normalize",e)}catch(_){} }
+}
 
 /* --- 1) جدول من صفحة HTML (صيغة .xls الشائعة في التصدير الحكومي) --- */
 function v14HtmlGrid(text){
@@ -3430,15 +3448,19 @@ function v14banner(kind,html){
     +'<button type="button" id="v14x" class="noprint" style="font-size:11px;padding:2px 8px;white-space:nowrap">إخفاء</button></div>';
   var x=Q("#v14x"); if(x) x.onclick=function(){ b.remove() };
 }
+function v14tech(e,where){
+  try{ console.error("[miyar] "+(where||"")+" ", e) }catch(_){}
+}
+/* رسائل المستخدم عربية دائمًا: لا نص إنجليزي من رسالة JavaScript */
 function v14note(kind,html){
   IMPMSG=String(html).replace(/<[^>]+>/g," ");
-  try{ render() }catch(e){}
+  try{ render() }catch(e){ v14tech(e,"render-after-note") }
   v14banner(kind,html);
 }
 
-/* --- 3) قراءة الملف: xlsx / csv / جدول HTML / رسالة صريحة لما لا يُقرأ --- */
+/* --- 3) قراءة الملف --- */
 impLoad=async function(file){
-  IMPMSG=""; IMP=null;
+  IMPMSG=""; IMP=null; v14CertMapped=true;
   if(!file){ v14note("err","لم يُختَر أي ملف."); return }
   var nm=String(file.name||"ملف");
   try{
@@ -3475,14 +3497,21 @@ impLoad=async function(file){
     }
     if(!table||!table.grid||!table.grid.length){ v14note("err","الملف لا يحتوي جدولًا يمكن قراءته."); return }
     v14Last=nm;
-    v14Last=nm;
     IMP={fileName:nm,book:book,sheetIdx:book?book.idx:0,table:table,headerRow:detectHeader(table),map:{}};
     IMP.map=guessMap(impHeaders());
-    try{ render() }catch(e){}
+    v14CertMapped = IMP.map && IMP.map.cert!==undefined;
+    try{ render() }catch(e){ v14tech(e,"render-after-read") }
     try{ impAutoApply() }
-    catch(e){ IMP=null; v14note("err","قُرئ الملف لكن تعذّر إكمال الاستيراد: "+esc(String(e&&e.message||e))) }
+    catch(e){
+      v14tech(e,"auto-apply");
+      IMP=null;
+      v14note("err","قُرئ الملف «"+esc(nm)+"» لكن تعذّر إكمال الاستيراد.<br>"
+        +"لم يتغيّر شيء في بياناتك. أبلغني بالمشكلة، أو أرسل الملف ليُفحص.");
+    }
   }catch(e){
-    v14note("err","تعذّرت قراءة <b>"+esc(nm)+"</b>: "+esc(String(e&&e.message||e)));
+    v14tech(e,"read-file");
+    v14note("err","تعذّرت قراءة <b>"+esc(nm)+"</b>.<br>"
+      +"تأكد أنه ملف Excel (.xlsx) أو CSV سليم، أو احفظه من Excel بصيغة .xlsx وأعد المحاولة.");
   }
 };
 
@@ -3495,26 +3524,32 @@ impAutoApply=function(){
     s={rows:recs.length,add:c.add,upd:c.upd,skip:c.skip,
        noCert:recs.filter(function(r){return num(r.cert)===null}).length};
     w0=(db.wos||[]).length;
-  }catch(e){}
-  V14_APPLY();
+  }catch(e){ v14tech(e,"counts") }
+  try{ V14_APPLY() }
+  catch(e){
+    v14tech(e,"apply");
+    v14banner("err","قُرئ الملف «"+esc(v14Last||"")+"» لكن تعذّر إكمال الاستيراد.<br>لم يتغيّر شيء في بياناتك.");
+    return;
+  }
   try{
     var made=(db.wos||[]).length-w0, html;
     if(!s){ html="تم استيراد الملف."; }
-    else{
-      if(s.rows&&!s.add&&!s.upd){
-        html="<b>قُرئ الملف «"+esc(v14Last||"")+"»: "+s.rows+" سطرًا، لكنه ليس سجل أوامر عمل.</b><br>"
-          +"لم يُطابق أي سطر عمودَي «رقم أمر العمل» و«رمز النوع». "
-          +"استورد سجل العميل (شيت «المستهدف») أو أي ملف به هذين العمودين؛ ملفات النموذج الرسمي وبيانات المقايسة لا تُستورد هنا.";
-      }else{
-        html="<b>تم استيراد «"+esc(v14Last||"")+"»: "+s.rows+" سطرًا.</b><br>"
-          +"أُضيف "+s.add+" سطرًا إلى السجل، وحُدِّث "+s.upd+" سطرًا، وأُنشئ <b>"+made+"</b> أمر عمل جديد.";
-        if(s.noCert) html+="<br>"+s.noCert+" سطرًا بلا «مبلغ الشهادة»: بقي في السجل ولم يُنشئ أمر عمل، لأن النظام لا يخترع قيمة معتمدة.";
-        if(s.skip) html+="<br>"+s.skip+" سطرًا بلا رقم أمر أو رمز نوع لم يُستورد.";
-        html+="<br><span style=\"font-size:12px;opacity:.85\">أوامر العمل في «الأوامر»، وما يحتاج قرارًا في هذه الشاشة.</span>";
-      }
+    else if(s.rows&&!s.add&&!s.upd){
+      html="<b>قُرئ الملف «"+esc(v14Last||"")+"»: "+s.rows+" سطرًا، لكنه ليس سجل أوامر عمل.</b><br>"
+        +"لم يُطابق أي سطر عمودَي «رقم أمر العمل» و«رمز النوع». "
+        +"استورد سجل العميل (شيت «المستهدف») أو أي ملف به هذين العمودين؛ ملفات النموذج الرسمي وبيانات المقايسة لا تُستورد هنا.";
+    }else{
+      html="<b>تم استيراد «"+esc(v14Last||"")+"»: "+s.rows+" سطرًا.</b><br>"
+        +"أُضيف "+s.add+" سطرًا إلى السجل، وحُدِّث "+s.upd+" سطرًا، وأُنشئ <b>"+made+"</b> أمر عمل جديد.";
+      if(!v14CertMapped)
+        html+="<br>لم يُعثر في الملف على عمود «مبلغ الشهادة»، لذلك بقيت كل السطور في السجل ولم يُنشأ أمر عمل واحد. أضف العمود إلى الملف أو أدخل المبلغ يدويًا في أمر العمل.";
+      else if(s.noCert)
+        html+="<br>"+s.noCert+" سطرًا بلا «مبلغ الشهادة»: بقي في السجل ولم يُنشئ أمر عمل، لأن النظام لا يخترع قيمة معتمدة.";
+      if(s.skip) html+="<br>"+s.skip+" سطرًا بلا رقم أمر أو رمز نوع لم يُستورد.";
+      html+="<br><span style=\"font-size:12px;opacity:.85\">أوامر العمل في «الأوامر»، وما يحتاج قرارًا في هذه الشاشة.</span>";
     }
     v14banner(s&&(s.add+s.upd)?"ok":"info",html);
-  }catch(e){}
+  }catch(e){ v14tech(e,"banner") }
 };
 
 /* --- 5) بطاقة استيراد ظاهرة في كل الشاشات --- */
@@ -3539,10 +3574,26 @@ function v14bind(){
   inp.onchange=function(){ var f=inp.files&&inp.files[0]; if(f) impLoad(f) };
 }
 
-/* --- 6) ربط كل ما سبق بدورة الرسم --- */
+/* --- 6) الاستثناءات: أمر عمل ناقص لا يُسقط الشاشة --- */
+var V14_EXC=exceptionsFor;
+exceptionsFor=function(w){
+  try{ return V14_EXC(w) }
+  catch(e){ v14tech(e,"exceptions"); return [] }
+};
+
+/* --- 7) دورة الرسم: تطبيع قبل كل رسم، وخطأ غير متوقع يُقال بالعربية --- */
 var V14_RENDER=render;
 render=function(){
-  V14_RENDER();
+  v14norm();
+  try{ V14_RENDER() }
+  catch(e){
+    v14tech(e,"render");
+    var main=Q("#main");
+    if(main&&!Q("#v14fatal")){
+      main.insertAdjacentHTML("afterbegin",'<div class="card noprint" id="v14fatal" style="background:#fdecea;border:1px solid #e6b5b0;color:#7a1c15;border-radius:10px;padding:10px 14px;margin:0 0 10px;line-height:1.9;font-size:13px">'
+        +'<b>تعذّر عرض هذه الشاشة.</b> البيانات محفوظة كما هي. حدّث الصفحة، وإن تكرر الخطأ أبلغني به.</div>');
+    }
+  }
   try{
     var inp=Q("#impIn"); if(inp) inp.setAttribute("accept",".xlsx,.xlsm,.xls,.csv");
     var main=Q("#main");
@@ -3551,22 +3602,34 @@ render=function(){
       v14bind();
     }
     if(IMPMSG){ var m=Q("#v14msg"); if(m) m.innerHTML='<div class="note" style="background:#eaf2f9;border-color:#b5d0e6;color:#1c3d5a">'+esc(IMPMSG)+'</div>' }
-  }catch(e){}
+  }catch(e){ v14tech(e,"render-post") }
 };
 
-/* --- 7) PDF: لا يبقى على «جاري القراءة» بلا نتيجة --- */
+/* --- 8) PDF: لا يبقى على «جاري القراءة» بلا نتيجة --- */
 var V14_XHANDLE=xHandle;
 xHandle=async function(file){
   try{ await V14_XHANDLE(file) }
   catch(e){
-    X={status:"error",msg:String(e&&e.message||e)};
+    v14tech(e,"pdf");
+    X={status:"error",msg:"تعذّرت قراءة الملف."};
     try{ render() }catch(_){}
-    v14banner("err","تعذّرت قراءة ملف PDF «"+esc(file&&file.name||"")+"»: "+esc(String(e&&e.message||e)));
+    v14banner("err","تعذّرت قراءة ملف PDF «"+esc(file&&file.name||"")+"».<br>تأكد أنه PDF نصي (غير ممسوح ضوئيًا) وأنه لا يحتاج كلمة مرور.");
   }
 };
 
-/* --- 8) إعادة رسم أولية: الشاشة الأولى يجب أن تحمل التعديلات نفسها --- */
-try{ render() }catch(e){}
+/* --- 9) أي خطأ غير متوقع خارج مسارات الملفات: جملة عربية واحدة --- */
+window.addEventListener("error",function(ev){
+  v14tech(ev&&ev.error||ev&&ev.message,"window");
+  if(ev&&ev.message&&String(ev.message).indexOf("Script error")===0) return;
+  var main=Q("#main"); if(!main) return;
+  if(Q("#v14fatal")) return;
+  main.insertAdjacentHTML("afterbegin",'<div class="card noprint" id="v14fatal" style="background:#fdecea;border:1px solid #e6b5b0;color:#7a1c15;border-radius:10px;padding:10px 14px;margin:0 0 10px;line-height:1.9;font-size:13px">'
+    +'<b>حدث خطأ غير متوقع في هذه الشاشة.</b> البيانات المحفوظة لم تتغيّر. حدّث الصفحة، وإن تكرر أبلغني به.</div>');
+});
+
+/* --- 10) إعادة رسم أولية: الشاشة الأولى يجب أن تحمل التعديلات نفسها --- */
+v14norm();
+try{ render() }catch(e){ v14tech(e,"boot-render") }
 })();
 </script>
 
