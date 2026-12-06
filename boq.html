@@ -3564,6 +3564,9 @@ xHandle=async function(file){
     v14banner("err","تعذّرت قراءة ملف PDF «"+esc(file&&file.name||"")+"»: "+esc(String(e&&e.message||e)));
   }
 };
+
+/* --- 8) إعادة رسم أولية: الشاشة الأولى يجب أن تحمل التعديلات نفسها --- */
+try{ render() }catch(e){}
 })();
 </script>
 
