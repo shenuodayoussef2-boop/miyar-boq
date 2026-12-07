@@ -3930,6 +3930,7 @@ xHandle=async function(file){
     await V14_XHANDLE(file);
     try{
       if(X&&X.status==="done"){
+        if(window.__v26bannerPaint){ try{ window.__v26bannerPaint() }catch(e){} return; }
         var found=(X.fields||[]).filter(function(f){return f.cands&&f.cands.length}).length;
         var items=(X.items||[]).length;
         var hasVal=(X.fields||[]).filter(function(f){return String(f.value||"").trim()}).length;
@@ -3954,6 +3955,7 @@ xHandle=async function(file){
 window.addEventListener("error",function(ev){
   v14tech(ev&&ev.error||ev&&ev.message,"window");
   if(ev&&ev.message&&String(ev.message).indexOf("Script error")===0) return;
+  if(ev&&ev.message&&/Failed to fetch|NetworkError|net::|ERR_/i.test(String(ev.message))) return;
   var main=Q("#main"); if(!main) return;
   if(Q("#v14fatal")) return;
   main.insertAdjacentHTML("afterbegin",'<div class="card noprint" id="v14fatal" style="background:#fdecea;border:1px solid #e6b5b0;color:#7a1c15;border-radius:10px;padding:10px 14px;margin:0 0 10px;line-height:1.9;font-size:13px">'
@@ -4438,6 +4440,14 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
   async function getEngWorker(){
     await init();
     if(engWorker) return engWorker;
+    /* make sure the model file is actually there before a second engine is
+       started: a blocked or missing file must end as a quiet Arabic line, not as
+       an engine crash with the browser's own English error on screen */
+    var u="";
+    try{ u=new URL("eng.traineddata.gz",location.href).href }catch(e){ u="eng.traineddata.gz" }
+    var ok=false;
+    try{ var r=await fetch(u,{cache:"force-cache"}); ok=!!(r&&r.ok) }catch(e){ ok=false }
+    if(!ok) throw new Error("eng-model-unreachable");
     engWorker=await Tesseract.createWorker("eng",1,{
       workerPath:WORKER_URL, corePath:"ocr-core", langPath:"ocr",
       gzip:true, cacheMethod:"none", workerBlobURL:false
@@ -4507,45 +4517,61 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
     try{ bindTickAll() }catch(e){}
     try{ markScanned() }catch(e){}
     try{ paintBanner() }catch(e){}
+    try{ setTimeout(paintBanner,60); setTimeout(paintBanner,400) }catch(e){}
     return r
   };
   /* anything that came from a scan says so wherever the card lists it */
-  /* the banner always says what was actually read: it is repainted on every
-     render, so nothing else on the screen can leave a stale line above it */
+  /* the banner always says what was actually read, and it survives the card
+     closing: it is painted from a summary kept at the end of the reading run */
   function paintBanner(){
     try{
-      if(!window.__v16last) return;
+      var b=window.__v26banner;
+      if(!b) return;
       var bn=document.getElementById("v14banner");
-      if(bn){
-        var nmB=String((window.__v16last&&window.__v16last.file&&window.__v16last.file.name)||"الملف");
-        var nfB=(X.fields||[]).filter(function(f){ return f.cands&&f.cands.length }).length;
-        var anyScan=(X.fields||[]).some(function(f){ return f.src });
-        bn.innerHTML=nfB
-          ? ("قرأتُ «"+nmB+"»: "+(X.pages||"")+" صفحة، ووُجد "+nfB+" من "+(X.fields||[]).length+" حقلًا بعد قراءة الصور."
-             +(anyScan?"<br>القيم المقروءة من صورة تبقى بلا اعتماد حتى تراجعها وتعلّم «اعتمد».":""))
-          : ("قرأتُ «"+nmB+"»: "+(X.pages||"")+" صفحة، ولم أجد حقولًا في الصور.<br>أدخل بيانات أمر العمل من الورقة.");
-        bn.className="card noprint";
-        bn.style.background=nfB?"#f1faf4":"#eaf2f9";
-        bn.style.borderColor=nfB?"#b9e0c6":"#b5d0e6";
-        bn.style.color=nfB?"#1b4d2c":"#1c3d5a";
-        bn.style.padding="10px 12px";
-        bn.style.lineHeight="1.8";
-      }
+      if(!bn) return;
+      var nmB=String(b.file||"الملف");
+      var found=+b.found||0, total=+b.total||0;
+      bn.innerHTML=found
+        ? ("قرأتُ «"+nmB+"»: "+(b.pages||"")+" صفحة، ووُجد "+found+" من "+total+" حقلًا بعد قراءة الصور."
+           +"<br>القيم المقروءة من صورة تبقى بلا اعتماد حتى تراجعها وتعلّم «اعتمد».")
+        : ("قرأتُ «"+nmB+"»: "+(b.pages||"")+" صفحة، ولم أجد حقولًا في الصور.<br>أدخل بيانات أمر العمل من الورقة.");
+      bn.className="card noprint";
+      bn.style.background=found?"#f1faf4":"#eaf2f9";
+      bn.style.borderColor=found?"#b9e0c6":"#b5d0e6";
+      bn.style.color=found?"#1b4d2c":"#1c3d5a";
+      bn.style.padding="10px 12px";
+      bn.style.lineHeight="1.8";
     }catch(e){}
   }
+  window.__v26bannerPaint=paintBanner;
   /* a value read from a scan says so wherever the screen shows it, not only in
      the import card: the sidebar and the saved work order are marked too */
+  var marking=false;
   function markEverywhere(){
+    if(marking) return;
+    marking=true;
     try{
-      if(!X||!X.fields) return;
       var vals={};
-      (X.fields||[]).forEach(function(f){
+      ((X&&X.fields)||[]).forEach(function(f){
         if(f.src!=="ocr") return;
         var v=String(f.value||"").trim();
         if(v.length>=3) vals[v]=f.label||"";
       });
+      /* after the card is confirmed the fields are gone, so fall back to what was
+         kept for this order, and to the order number shown on the strip */
+      if(!Object.keys(vals).length){
+        var cur=window.__v26scanNow||null;
+        if(!cur){
+          var strip=document.getElementById("ordStrip");
+          var m=strip?String(strip.textContent||"").match(/2\d{8}/):null;
+          if(m){
+            try{ var all=JSON.parse(localStorage.getItem("v26scan")||"{}"); cur=all[m[0]]||null }catch(e){}
+          }
+        }
+        if(cur) Object.keys(cur).forEach(function(k){ var v=String(cur[k]||"").trim(); if(v.length>=3) vals[v]=k });
+      }
       var keys=Object.keys(vals);
-      if(!keys.length) return;
+      if(!keys.length){ marking=false; return }
       var reg={};
       try{ regRows().forEach(function(r){
         [r.wo,r.type,r.branch,r.cons,r.contract].forEach(function(v){ v=String(v||"").trim(); if(v) reg[v]=1 });
@@ -4557,15 +4583,17 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         if(el.classList&&(el.classList.contains("v26chip")||el.classList.contains("v26badge")||el.classList.contains("v16ocr"))) continue;
         if(el.closest&&el.closest("#xCard")) continue;
         var v=String((el.tagName==="INPUT"||el.tagName==="TEXTAREA")?(el.value||""):(el.children.length?null:(el.textContent||""))).trim();
-        if(!v||!vals[v]||reg[v]) continue;
-        if(el.querySelector&&el.querySelector(".v26chip")) continue;
+        if(!v||!vals[v]) continue;
+        if(el.__v26marked) continue;
+        el.__v26marked=1;
         var chip=document.createElement("span");
-        chip.className="v26chip noprint";
+        chip.className="v26chip";
         chip.textContent="من صورة";
         chip.style.cssText="margin-inline-start:6px;font-size:11px;font-weight:700;color:#8a4b00;background:#fff3e0;border:1px solid #e8c9a0;border-radius:6px;padding:0 5px";
         if(el.parentElement) el.parentElement.insertBefore(chip,el.nextSibling);
       }
     }catch(e){}
+    marking=false;
   }
   function markScanned(){
     try{ markEverywhere() }catch(e){}
@@ -4752,6 +4780,25 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         " — قُرئ مرتين متطابقتين («"+top.raw+"») — راجعه على الورقة ثم علّم «اعتمد»";
       weak++; done.push(f.label+" "+g.value);
     });
+    /* the scan origin has to outlive the card: the saved order and the strip at
+       the top of the screen are drawn from the app's own work order, not from
+       these fields, so the map is kept per order number */
+    try{
+      var woKey=by.woNo&&String(by.woNo.value||"").trim();
+      var map={};
+      (X.fields||[]).forEach(function(f){
+        var v=String(f.value||"").trim();
+        if(f.src==="ocr"&&v) map[f.key]=v;
+      });
+      window.__v26scanNow=map;
+      if(woKey&&Object.keys(map).length){
+        var st={};
+        try{ st=JSON.parse(localStorage.getItem("v26scan")||"{}") }catch(e){ st={} }
+        st[woKey]=map;
+        localStorage.setItem("v26scan",JSON.stringify(st));
+      }
+    }catch(e){}
+
     /* what the app's own register already knows for this order */
     try{
       var woV=by.woNo&&by.woNo.value?String(by.woNo.value).trim():"";
@@ -4860,8 +4907,8 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         var sc=await nativeScale();
         var A=await renderBlob(sc);
         var w=await getWorker();
-        var we=null;
-        try{ we=await getEngWorker() }catch(e){ we=null }
+        var we=null, engFailed=false;
+        try{ we=await getEngWorker() }catch(e){ we=null; engFailed=true }
         var got=[];
         async function readWith(wk,img,psm){
           try{ if(psm) await wk.setParameters({tessedit_pageseg_mode:psm}) }catch(e){}
@@ -4896,6 +4943,7 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         var araModes=["3","11"];
         for(var ai=0;ai<araModes.length;ai++){
           if(cancelled) break;
+          bar("قراءة الصور… صفحة "+imgPages[k]+" — المرور "+(ai+1)+" من "+araModes.length,{stop:true});
           var dA=await readWith(w,A.blob,araModes[ai]);
           readPage(dA,imgPages[k],voc,A.h).forEach(function(h){
             if(h.key==="woNo"||h.key==="type"||h.key==="contract") return;
@@ -4907,9 +4955,12 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
            when at least two readings are identical and nothing contradicts them. */
         if(we&&!cancelled){
           var votes=[];
+          try{
+            bar("قراءة الصور… صفحة "+imgPages[k]+" — التحقق من الأرقام",{stop:true});
           try{ votes.push(engVote(engNums(await readWith(we,A.blob,"3")))) }catch(e){}
           try{ votes.push(engVote(engNums(await readWith(we,A.blob,"11")))) }catch(e){}
-          try{ var Bn=await normalise(A.blob); votes.push(engVote(engNums(await readWith(we,Bn,"6")))) }catch(e){}
+          try{ var Bn=await normalise(A.blob); votes.push(engVote(engNums(await readWith(we,Bn,"6")))) }catch(e){ engFailed=true }
+          }catch(e){ engFailed=true }
           ["woNo","type","contract"].forEach(function(key){
             var counts={}, first={};
             votes.forEach(function(v,idx){
@@ -4938,12 +4989,28 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
       }
       var res=apply(hits);
       var msg;
-      if(res.weak) msg="قرأتُ من الصور: "+res.list.join("، ")+". كل قيمة مقروءة من صورة تبقى بلا اعتماد حتى تراجعها على الورقة وتعلّم «اعتمد» بنفسك.";
+      if(engFailed){
+        msg="تعذّرت قراءة الصور الآن، أدخل بيانات أمر العمل من الورقة.";
+        var arabicOnly=[];
+        (X.fields||[]).forEach(function(f){
+          if(f.key!=="region"&&f.key!=="supervisor") return;
+          if(f.cands&&f.cands.length&&String(f.value||"").trim()) arabicOnly.push(f.label+" "+f.value);
+        });
+        if(arabicOnly.length) msg+=" ما قُرئ من الصورة: "+arabicOnly.join("، ")+" فقط، وكلها بلا اعتماد.";
+      }
+      else if(res.weak) msg="قرأتُ من الصور: "+res.list.join("، ")+". كل قيمة مقروءة من صورة تبقى بلا اعتماد حتى تراجعها على الورقة وتعلّم «اعتمد» بنفسك.";
       else if(cancelled) msg="أوقفت قراءة الصور. ما قرأته حتى الآن ظاهر أدناه.";
       else msg="لم أقرأ حقولًا من الصور. الباقي للكتابة اليدوية.";
       try{ if(window.v15summary) X.v15sum=window.v15summary() }catch(e){}
       render();
       try{
+        try{
+          window.__v26banner={
+            file:String((window.__v16last&&window.__v16last.file&&window.__v16last.file.name)||"الملف"),
+            pages:X.pages||"", found:(X.fields||[]).filter(function(f){ return f.cands&&f.cands.length }).length,
+            total:(X.fields||[]).length
+          };
+        }catch(e){}
         try{ paintBanner() }catch(e){}
         if(false){
           var nm=String((window.__v16last&&window.__v16last.file&&window.__v16last.file.name)||"الملف");
@@ -4962,6 +5029,23 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
       if(engWorker){ try{ await engWorker.terminate() }catch(e){} engWorker=null }
     }
   }
+
+  try{
+    var _mo=new MutationObserver(function(){
+      try{ if(!marking){ markScanned() } }catch(e){}
+      try{ paintBanner() }catch(e){}
+    });
+    var _host=document.getElementById("main")||document.body;
+    if(_host) _mo.observe(_host,{childList:true,subtree:true});
+  }catch(e){}
+  try{ window.__v26mark=function(){ try{ markScanned() }catch(e){}; try{ paintBanner() }catch(e){} } }catch(e){}
+
+  try{
+    window.addEventListener("unhandledrejection",function(ev){
+      try{ ev.preventDefault() }catch(e){}
+      try{ if(window.v14tech) v14tech(ev&&ev.reason,"v16-promise") }catch(_){}
+    });
+  }catch(e){}
 
   var _h=xHandle;
   xHandle=async function(file){
