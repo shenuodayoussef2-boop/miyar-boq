@@ -4644,13 +4644,13 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         /* one pass with the normal layout model; if the page yields nothing, try the
            single-column and sparse models, which is what plain Arabic forms need.
            Numbers are only ever proposed, never ticked. */
-        var got=[], psms=["3","4","11"];
+        var got=[], psms=["3","4","11"], usedFallback=false;
         function numHits(a){ return a.filter(function(h){ return h.key==="woNo"||h.key==="type"||h.key==="contract" }).length }
         for(var pi=0;pi<psms.length;pi++){
           if(pi===1&&(numHits(got)>=1&&got.length>=2)) break;
           if(pi===2&&got.length) break;
           if(pi>0&&k>=3) break;
-          try{ await w.setParameters({tessedit_pageseg_mode:psms[pi]}) }catch(e){}
+          if(pi>0){ usedFallback=true; try{ await w.setParameters({tessedit_pageseg_mode:psms[pi]}) }catch(e){} }
           var out=await w.recognize(blob,{},{text:true,blocks:true,tsv:true});
           var one=readPage(out&&out.data?out.data:{},imgPages[k],voc,vp.height);
           one.forEach(function(h){
@@ -4660,7 +4660,7 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
             else if((h.conf||0)>(got[at].conf||0)) got[at]=h;
           });
         }
-        try{ await w.setParameters({tessedit_pageseg_mode:"3"}) }catch(e){}
+        if(usedFallback){ try{ await w.setParameters({tessedit_pageseg_mode:"3"}) }catch(e){} }
         hits=hits.concat(got);
         pages++;
         var have={}; hits.forEach(function(h){ have[h.key]=1 });
