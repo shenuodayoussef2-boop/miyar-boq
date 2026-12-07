@@ -4517,6 +4517,23 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
       };
     }catch(e){}
   }
+  /* the app repaints parts of the screen with its own small renderers; each of
+     them must refresh the marks, otherwise an edit leaves a stale line above it */
+  try{
+    ["render","renderList","renderOrders","renderText","renderReview","renderPay","renderSet","renderPageChunk","renderReg","renderWo"].forEach(function(nm){
+      var f=window[nm];
+      if(typeof f!=="function"||f.__v26wrap) return;
+      var wr=function(){
+        var r=f.apply(null,arguments);
+        try{ markScanned() }catch(e){}
+        try{ paintBanner() }catch(e){}
+        return r
+      };
+      wr.__v26wrap=1;
+      window[nm]=wr;
+    });
+  }catch(e){}
+
   var _render=render;
   render=function(){
     var r=_render.apply(null,arguments);
@@ -4606,11 +4623,33 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         }
       }
       var idl=document.querySelector("#main .idline");
-      if(idl&&!idl.__v26chip){
-        var t=String(idl.textContent||""), names=[];
-        if(map.type&&t.indexOf(String(map.type))>=0) names.push("النوع");
-        if(map.region&&t.indexOf(String(map.region))>=0) names.push("المنطقة");
-        if(names.length) addChip(idl,null,"من صورة: "+names.join(" و"));
+      if(idl){
+        /* the app only builds this line inside render() and then leaves it alone,
+           so a region edited from another screen leaves the old name here */
+        try{
+          var rec=(db.wos||[]).filter(function(x){ return String(x.wo||x.woNo||"").trim()===String(wo) })[0];
+          var bEl=idl.querySelector("b");
+          if(rec&&bEl){
+            var ty=String(rec.type||"").trim(), rg=String(rec.branch||rec.region||"").trim();
+            var want=[ty,rg].filter(Boolean).join(" · ");
+            if(want&&String(bEl.textContent||"").trim()!==want) bEl.textContent=want;
+          }
+        }catch(e){}
+        var t=String(idl.textContent||""), names=[], need=[];
+        if(map.type){ need.push(String(map.type)); if(t.indexOf(String(map.type))>=0) names.push("النوع") }
+        if(map.region){ need.push(String(map.region)); if(t.indexOf(String(map.region))>=0) names.push("المنطقة") }
+        /* the line carries two values at once, so the chip only stays when every
+           scanned value it shows is still the one that was read */
+        var allMatch=need.length>0&&need.every(function(v){ return t.indexOf(v)>=0 });
+        var have=idl.querySelector(".v26chip");
+        if(allMatch&&names.length){
+          if(have) have.title="من صورة: "+names.join(" و");
+          else addChip(idl,null,"من صورة: "+names.join(" و"));
+        }else if(have){
+          /* the value no longer matches what the scan read: the chip goes with it */
+          try{ have.parentNode.removeChild(have) }catch(e){}
+          idl.__v26chip=0;
+        }
       }
     }catch(e){}
     marking=false;
@@ -4927,8 +4966,7 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         var sc=await nativeScale();
         var A=await renderBlob(sc);
         var w=await getWorker();
-        var we=null, engFailed=false;
-        try{ we=await withTimeout(getEngWorker(),25000,"eng-start") }catch(e){ we=null; engFailed=true }
+        var we=null, engFailed=false, engStop=false;
         var got=[];
         async function readWith(wk,img,psm){
           try{ if(psm) await wk.setParameters({tessedit_pageseg_mode:psm}) }catch(e){}
@@ -4958,11 +4996,16 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
           });
           return out;
         }
-        /* Arabic model: the Arabic fields only. It locates and reads the names,
-           it does not decide the digits. */
+        function killEng(){
+          engStop=true;
+          try{ if(engWorker){ engWorker.terminate() } }catch(e){}
+          engWorker=null;
+        }
+        /* Arabic model first: it is already in the page, so the names land even if
+           the digits cannot be checked. It does not decide the digits. */
         var araModes=["3","11"];
         for(var ai=0;ai<araModes.length;ai++){
-          if(cancelled) break;
+          if(cancelled||engStop) break;
           bar("قراءة الصور… صفحة "+imgPages[k]+" — المرور "+(ai+1)+" من "+araModes.length,{stop:true});
           var dA=await readWith(w,A.blob,araModes[ai]);
           readPage(dA,imgPages[k],voc,A.h).forEach(function(h){
@@ -4972,22 +5015,30 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
           });
         }
         /* English model: the digits, read three ways. A number is only surfaced
-           when at least two readings are identical and nothing contradicts them. */
-        if(we&&!cancelled){
+           when at least two readings are identical and nothing contradicts them.
+           One failure of the model fetch is final: the run stops, the fields stay
+           empty, and the screen says so in Arabic. */
+        if(!cancelled&&!engStop){
+          try{ we=await withTimeout(getEngWorker(),12000,"eng-start") }
+          catch(e){ engFailed=true; killEng() }
+        }
+        if(we&&!cancelled&&!engStop){
           var votes=[];
-          try{
-            bar("قراءة الصور… صفحة "+imgPages[k]+" — التحقق من الأرقام",{stop:true});
-          try{ votes.push(engVote(engNums(await withTimeout(readWith(we,A.blob,"3"),25000,"eng-1")))) }catch(e){ engFailed=true }
-          try{ votes.push(engVote(engNums(await withTimeout(readWith(we,A.blob,"11"),25000,"eng-2")))) }catch(e){ engFailed=true }
-          try{ var Bn=await normalise(A.blob); votes.push(engVote(engNums(await withTimeout(readWith(we,Bn,"6"),25000,"eng-3")))) }catch(e){ engFailed=true }
-          }catch(e){ engFailed=true }
+          bar("قراءة الصور… صفحة "+imgPages[k]+" — التحقق من الأرقام",{stop:true});
+          for(var mi=0;mi<3&&!engStop;mi++){
+            try{
+              var img2=A.blob;
+              if(mi===2) img2=await normalise(A.blob);
+              var psmMode=(mi===0?"3":(mi===1?"11":"6"));
+              votes.push(engVote(engNums(await withTimeout(readWith(we,img2,psmMode),12000,"eng-"+mi))));
+            }catch(e){ engFailed=true; killEng() }
+          }
           ["woNo","type","contract"].forEach(function(key){
-            var counts={}, first={};
+            var counts={};
             votes.forEach(function(v,idx){
               var t=v[key];
               if(!t) return;
               counts[t]=(counts[t]||0)+1;
-              if(!first[t]) first[t]=idx;
             });
             var vals=Object.keys(counts);
             if(vals.length!==1) return;           /* two different readings: unread */
@@ -5003,6 +5054,7 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
           });
         }
         hits=hits.concat(got);
+        if(engStop) break;
         pages++;
         var have={}; hits.forEach(function(h){ have[h.key]=1 });
         if(have.woNo&&have.type&&(have.region||have.supervisor)) break;
