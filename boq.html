@@ -4637,9 +4637,17 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
   /* a value read from a scan says so wherever the screen shows it, not only in
      the import card: the sidebar and the saved work order are marked too */
   var marking=false;
-  function scanMapFor(wo){
-    if(!wo) return null;
-    try{ var all=JSON.parse(localStorage.getItem("v26scan")||"{}"); return all[wo]||null }catch(e){ return null }
+  function scanMapFor(wo,id){
+    try{
+      var all=JSON.parse(localStorage.getItem("v26scan")||"{}");
+      if(id&&all["id:"+id]) return all["id:"+id];
+      if(!wo) return null;
+      var m=all[wo]||null;
+      /* two orders can carry the same order number: a map that was kept for a
+         different order must never mark this one */
+      if(m&&id&&m.__id&&String(m.__id)!==String(id)) return null;
+      return m
+    }catch(e){ return null }
   }
   function fieldKeyOf(txt){
     var t=String(txt||"");
@@ -4665,6 +4673,29 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
      decided from what was kept for this order and this field, never from the
      text on the screen, so a hand-typed order showing the same number never
      wears one, and a field edited by hand loses it. */
+  function markSideEntries(){
+    try{
+      var entries=document.querySelectorAll("#list .wo");
+      for(var i=0;i<entries.length;i++){
+        var e=entries[i], b=e.querySelector("b");
+        if(!b) continue;
+        var num=String(b.textContent||"").match(/2\d{8}/);
+        var mp=scanMapFor(num?num[0]:null, e.getAttribute("data-id"));
+        if(!mp) continue;
+        var bt=String(b.textContent||""), n1=[];
+        if(mp.woNo&&bt.indexOf(String(mp.woNo))>=0) n1.push("رقم الأمر");
+        if(mp.type&&bt.indexOf(String(mp.type))>=0) n1.push("النوع");
+        if(n1.length) addChip(b,b,"من صورة: "+n1.join(" و"));
+        var sp=e.querySelectorAll("span");
+        for(var j=0;j<sp.length;j++){
+          var st2=String(sp[j].textContent||""), n2=[];
+          if(mp.contract&&st2.indexOf(String(mp.contract))>=0) n2.push("العقد");
+          if(mp.region&&st2.indexOf(String(mp.region))>=0) n2.push("المنطقة");
+          if(n2.length) addChip(sp[j],null,"من صورة: "+n2.join(" و"));
+        }
+      }
+    }catch(e){}
+  }
   function markEverywhere(){
     if(marking) return;
     marking=true;
@@ -4675,7 +4706,10 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         var wf=X.fields.filter(function(f){ return f.key==="woNo" })[0];
         if(wf&&String(wf.value||"").trim()) wo=String(wf.value).trim();
       }
-      var map=scanMapFor(wo);
+      markSideEntries();
+      var map=scanMapFor(wo, (function(){
+        try{ var r=(db.wos||[]).filter(function(x){ return String(x.wo||x.woNo||"").trim()===String(wo) })[0]; return r&&r.id }catch(e){ return null }
+      })());
       if(!map){ marking=false; return }
       if(strip){
         var sis=strip.querySelectorAll(".si");
@@ -4919,7 +4953,9 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
       if(woKey&&Object.keys(map).length){
         var st={};
         try{ st=JSON.parse(localStorage.getItem("v26scan")||"{}") }catch(e){ st={} }
+        map.__id=(by&&by.id)||"";
         st[woKey]=map;
+        if(by&&by.id) st["id:"+by.id]=map;
         localStorage.setItem("v26scan",JSON.stringify(st));
       }
     }catch(e){}
