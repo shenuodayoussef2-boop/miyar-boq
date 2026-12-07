@@ -4534,6 +4534,15 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
     });
   }catch(e){}
 
+  /* a click can repaint without going through render(): run the same truth pass
+     once the click has settled, so the label can never lag behind the data */
+  try{
+    document.addEventListener("click",function(){
+      setTimeout(function(){ try{ migrateScanMaps() }catch(e){}; try{ paintTotalsTruth() }catch(e){} },0);
+      setTimeout(function(){ try{ paintTotalsTruth() }catch(e){} },120);
+    },true);
+  }catch(e){}
+
   /* the sidebar keeps its own copy of the order buttons; bind them once at the
      document level so a click works from any screen, including the review list */
   try{
@@ -4605,7 +4614,12 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
     var r=_render.apply(null,arguments);
     try{ paint() }catch(e){}
     try{ bindTickAll() }catch(e){}
+    try{ window.__v26busy=1 }catch(e){}
     try{ markScanned() }catch(e){}
+    try{ migrateScanMaps() }catch(e){}
+    try{ paintTotalsTruth() }catch(e){}
+    try{ wrapPrinters() }catch(e){}
+    try{ setTimeout(function(){ window.__v26busy=0 },0) }catch(e){}
     try{ paintBanner() }catch(e){}
     try{ setTimeout(paintBanner,60); setTimeout(paintBanner,400) }catch(e){}
     return r
@@ -4619,6 +4633,9 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
       if(!b) return;
       var bn=document.getElementById("v14banner");
       if(!bn) return;
+      var _sig=String(b.file||"")+"|"+(+b.found||0)+"|"+(+b.total||0)+"|"+(b.pages||"");
+      if(bn.__v26sig===_sig) return;
+      bn.__v26sig=_sig;
       var nmB=String(b.file||"الملف");
       var found=+b.found||0, total=+b.total||0;
       bn.innerHTML=found
@@ -4638,17 +4655,132 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
      the import card: the sidebar and the saved work order are marked too */
   var marking=false;
   function scanMapFor(wo,id){
+    /* the chip is decided by the order's own id and nothing else: a map kept for
+       another order can never mark this one, even when the order numbers match */
     try{
       var all=JSON.parse(localStorage.getItem("v26scan")||"{}");
       if(id&&all["id:"+id]) return all["id:"+id];
-      if(!wo) return null;
-      var m=all[wo]||null;
-      /* two orders can carry the same order number: a map that was kept for a
-         different order must never mark this one */
-      if(m&&id&&m.__id&&String(m.__id)!==String(id)) return null;
-      return m
+      return null
     }catch(e){ return null }
   }
+  /* maps kept before this build were stored by order number. They are moved onto
+     the order that owns them, and only when exactly one stored order carries that
+     number, so a shared number never hands a map to the wrong order. */
+  function migrateScanMaps(){
+    try{
+      var all=JSON.parse(localStorage.getItem("v26scan")||"{}"), changed=false;
+      var wos=(typeof db!=="undefined"&&db&&db.wos)||[];
+      var byNum={};
+      wos.forEach(function(w){ var n=String(w.woNo||w.wo||"").trim(); if(n){ byNum[n]=(byNum[n]||0)+1 } });
+      wos.forEach(function(w){
+        var n=String(w.woNo||w.wo||"").trim();
+        if(!n||!w.id||all["id:"+w.id]) return;
+        if(byNum[n]!==1) return;
+        var m=all[n];
+        if(!m) return;
+        if(m.__id&&String(m.__id)!==String(w.id)) return;
+        var c={};
+        for(var k in m){ if(k!=="__id") c[k]=m[k] }
+        c.__id=String(w.id);
+        all["id:"+w.id]=c;
+        changed=true;
+      });
+      if(changed) localStorage.setItem("v26scan",JSON.stringify(all));
+    }catch(e){}
+  }
+  function woNow(){
+    try{ if(typeof wo==="function"){ var w=wo(); if(w) return w } }catch(e){}
+    try{
+      if(typeof cur!=="undefined"&&cur){
+        var r=((typeof db!=="undefined"&&db&&db.wos)||[]).filter(function(x){ return x.id===cur })[0];
+        if(r) return r
+      }
+    }catch(e){}
+    return null
+  }
+  function unpricedOf(w){
+    var bad=[],noQty=[];
+    ((w&&w.items)||[]).forEach(function(i){
+      var q=num(i.qty), p=num(i.priceC);
+      if(!String(i.code||"").trim()&&q===null) return;
+      if(q!==null&&q>0&&p===null) bad.push(i);
+      else if((q===null||q<=0)&&String(i.code||"").trim()) noQty.push(i);
+    });
+    return {bad:bad,noQty:noQty}
+  }
+  /* the honest state is derived from the order's own data on every paint, so no
+     render path can leave a final-looking total above an unpriced quantity */
+  function paintTotalsTruth(){
+    try{
+      var w=woNow(); if(!w) return;
+      var u=unpricedOf(w);
+      var c=null; try{ c=calc(w) }catch(e){}
+      var l=document.getElementById("tFinL");
+      if(l){
+        if(u.bad.length) l.textContent="الإجمالي النهائي (غير مكتمل — "+u.bad.length+" بند بلا سعر)";
+        else if(c) l.textContent=(c.v===null||c.v===undefined)?"الإجمالي النهائي (بدون ضريبة، النسبة غير مدخلة)":"الإجمالي النهائي (مقاول)";
+      }
+      var tw=document.getElementById("tWarn");
+      if(tw){
+        var old=tw.querySelector(".v39unpriced");
+        if(old) old.parentNode.removeChild(old);
+        if(u.bad.length||u.noQty.length){
+          var box=document.createElement("div");
+          box.className="note v39unpriced";
+          box.style.cssText="background:#fff4e5;border-color:#e8c9a0;color:#7a3e00";
+          var parts=[];
+          if(u.bad.length) parts.push("<b>بلا سعر (غير محسوب في الإجمالي):</b> "+u.bad.map(function(i){
+            return esc(String(i.code||""))+(String(i.desc||"").trim()?" — "+esc(String(i.desc).slice(0,40)):"")+" (كمية "+esc(String(i.qty||""))+")";
+          }).join("، "));
+          if(u.noQty.length) parts.push("<b>بلا كمية (غير محسوب):</b> "+u.noQty.map(function(i){ return esc(String(i.code||"")) }).join("، "));
+          box.innerHTML=parts.join("<br>")+"<br>الإجمالي المعروض لا يشمل هذه البنود، ولا يُقرأ كإجمالي نهائي.";
+          tw.insertBefore(box,tw.firstChild);
+        }
+      }
+    }catch(e){}
+  }
+  /* the printed sheet says the same thing as the screen */
+  function paintPrintTruth(){
+    try{
+      var w=woNow(); if(!w) return;
+      var u=unpricedOf(w); if(!u.bad.length&&!u.noQty.length) return;
+      var ks=document.querySelectorAll("#prt tr.fin td.k");
+      for(var i=0;i<ks.length;i++){
+        if(/الإجمالي النهائي/.test(ks[i].textContent))
+          ks[i].textContent="الإجمالي النهائي (غير مكتمل — "+u.bad.length+" بند بلا سعر)";
+      }
+      var sums=document.querySelector("#prt table.sums");
+      if(sums&&sums.parentElement&&!sums.parentElement.querySelector(".v39prt")){
+        var d=document.createElement("div");
+        d.className="pw v39prt";
+        var bits=[];
+        if(u.bad.length) bits.push("بلا سعر (غير محسوب): "+u.bad.map(function(i){ return String(i.code||"")+" (كمية "+String(i.qty||"")+")" }).join("، "));
+        if(u.noQty.length) bits.push("بلا كمية (غير محسوب): "+u.noQty.map(function(i){ return String(i.code||"") }).join("، "));
+        d.textContent=bits.join(" — ")+" — الإجمالي المعروض لا يشملها ولا يُقرأ كإجمالي نهائي.";
+        sums.parentElement.insertBefore(d,sums.nextSibling);
+      }
+    }catch(e){}
+  }
+  try{ window.addEventListener("beforeprint",paintPrintTruth) }catch(e){}
+  /* the print sheets are built into #prt and sent straight to the printer, so the
+     truth pass is attached to the printers themselves, not only to beforeprint */
+  function wrapPrinters(){
+    try{
+      if(window.__v26printWrapped) return;
+      var names=["printReport","printPayStatement","printLog","printOfficial"],n=0;
+      names.forEach(function(nm){
+        try{
+          var f=window[nm];
+          if(typeof f!=="function"||f.__v26wrapped) return;
+          var g=function(){ var r=f.apply(this,arguments); try{ paintPrintTruth() }catch(e){}; return r };
+          g.__v26wrapped=1;
+          window[nm]=g; n++;
+        }catch(e){}
+      });
+      if(n) window.__v26printWrapped=1;
+    }catch(e){}
+  }
+  try{ setTimeout(wrapPrinters,0); setTimeout(wrapPrinters,500) }catch(e){}
   function fieldKeyOf(txt){
     var t=String(txt||"");
     if(/أمر العمل|رقم الأمر|رقم امر/.test(t)) return "woNo";
@@ -4707,9 +4839,8 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         if(wf&&String(wf.value||"").trim()) wo=String(wf.value).trim();
       }
       markSideEntries();
-      var map=scanMapFor(wo, (function(){
-        try{ var r=(db.wos||[]).filter(function(x){ return String(x.wo||x.woNo||"").trim()===String(wo) })[0]; return r&&r.id }catch(e){ return null }
-      })());
+      var wNow=woNow();
+      var map=scanMapFor(wo, wNow&&wNow.id);
       if(!map){ marking=false; return }
       if(strip){
         var sis=strip.querySelectorAll(".si");
@@ -5206,8 +5337,15 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
 
   try{
     var _mo=new MutationObserver(function(){
-      try{ if(!marking){ markScanned() } }catch(e){}
-      try{ paintBanner() }catch(e){}
+      if(marking||window.__v26busy) return;
+      if(window.__v26moT) return;
+      window.__v26moT=setTimeout(function(){
+        window.__v26moT=null;
+        window.__v26busy=1;
+        try{ markScanned() }catch(e){}
+        try{ paintBanner() }catch(e){}
+        setTimeout(function(){ window.__v26busy=0 },0);
+      },0);
     });
     var _host=document.getElementById("main")||document.body;
     if(_host) _mo.observe(_host,{childList:true,subtree:true});
