@@ -4553,20 +4553,58 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
   }catch(e){}
 
   /* a scan can finish while another screen is open; its card must always appear */
-  var scanSig=null;
+  var scanTries=0, lastTry=0, lastBanner="";
   function surfaceScanCard(){
     try{
       if(typeof X==="undefined"||!X) return;
       if(X.status!=="done"&&X.status!=="error") return;
-      var sig=String(X.status)+"|"+((X.fields||[]).length);
-      if(sig===scanSig) return;
-      if(document.getElementById("xCard")){ scanSig=sig; return }
-      scanSig=sig;
+      var b=window.__v26banner||null;
+      var sig=b?(String(b.file||"")+"|"+(+b.found||0)+"|"+(+b.total||0)+"|"+(b.pages||"")):"";
+      if(sig!==lastBanner){ lastBanner=sig; scanTries=0 }
+      ensureScanMap();
+      if(document.getElementById("xCard")){ scanTries=0; return }
+      var now=Date.now();
+      if(now-lastTry<1500) return;
+      if(scanTries>=8) return;
+      scanTries++; lastTry=now;
       VIEW="wo";
       render();
     }catch(e){}
   }
+  /* whichever path read the file, the values it read are recorded as the pending
+     map for the order the scan is applied to */
+  var mapSig="";
+  function ensureScanMap(){
+    try{
+      if(typeof X==="undefined"||!X||!X.fields) return;
+      var m={};
+      X.fields.forEach(function(f){
+        var v=String(f.value||"").trim();
+        if(f.src==="ocr"&&v) m[f.key]=v;
+      });
+      var keys=Object.keys(m);
+      if(!keys.length) return;
+      var woNo=String(m.woNo||"").trim();
+      if(!woNo) return;
+      var sig=woNo+"|"+keys.map(function(k){ return k+"="+m[k] }).join(",");
+      if(sig===mapSig) return;
+      var all={};
+      try{ all=JSON.parse(localStorage.getItem("v26scan")||"{}") }catch(e){ all={} }
+      /* already kept for this scan: an id-keyed map with the same values, or the
+         pending map for this number */
+      var same=function(x){ return x&&keys.every(function(k){ return String(x[k]||"")===String(m[k]||"") }) };
+      var have=Object.keys(all).some(function(k){ return same(all[k]) });
+      if(have){ mapSig=sig; return }
+      m.__t=Date.now();
+      all["pending:"+woNo]=m;
+      localStorage.setItem("v26scan",JSON.stringify(all));
+      mapSig=sig;
+    }catch(e){}
+  }
+  /* the scan can finish while another screen is open: its card is brought up once
+     per scan, with a bounded number of tries so it never fights the user */
   try{ setInterval(surfaceScanCard,700) }catch(e){}
+  
 
   try{
     document.addEventListener("click",function(){
@@ -4700,36 +4738,22 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
      the order that owns them, and only when exactly one stored order carries that
      number, so a shared number never hands a map to the wrong order. */
   function migrateScanMaps(){
+    /* there is no safe way to hand an old number-keyed map to one of several orders
+       that share the number, and a wrong marker is worse than a missing one, so the
+       old maps are discarded and only id-keyed maps written by a scan survive */
     try{
       var all=JSON.parse(localStorage.getItem("v26scan")||"{}"), changed=false;
-      var wos=(typeof db!=="undefined"&&db&&db.wos)||[];
-      var byNum={};
-      wos.forEach(function(w){ var n=String(w.woNo||w.wo||"").trim(); if(n){ byNum[n]=(byNum[n]||0)+1 } });
-      wos.forEach(function(w){
-        var n=String(w.woNo||w.wo||"").trim();
-        if(!n||!w.id||all["id:"+w.id]) return;
-        var m=all[n];
-        if(!m) return;
-        if(m.__id&&String(m.__id)!==String(w.id)) return;
-        /* a shared number is not enough to identify the order: require the rest of
-           the identity to match too, and only when exactly one order matches */
-        var cands=wos.filter(function(o){
-          return String(o.woNo||o.wo||"").trim()===n
-            && String(o.contract||"").trim()===String(w.contract||"").trim()
-            && String(o.type||"").trim()===String(w.type||"").trim()
-            && String(o.admin||"").trim()===String(w.admin||"").trim()
-            && String(o.modelYear||"").trim()===String(w.modelYear||"").trim();
-        });
-        if(cands.length!==1) return;
-        var c={};
-        for(var k in m){ if(k!=="__id") c[k]=m[k] }
-        c.__id=String(w.id);
-        all["id:"+w.id]=c;
+      Object.keys(all).forEach(function(k){
+        if(k.indexOf("id:")===0) return;
+        if(k.indexOf("pending:")===0) return;
+        delete all[k];
         changed=true;
       });
       if(changed) localStorage.setItem("v26scan",JSON.stringify(all));
     }catch(e){}
   }
+
+  try{ migrateScanMaps() }catch(e){}
   function stampPendingScans(){
     try{
       var all=JSON.parse(localStorage.getItem("v26scan")||"{}"), changed=false;
@@ -4742,11 +4766,17 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         if(m.__t&&(Date.now()-m.__t)>600000){ delete all[k]; changed=true; return }
         var fits=function(o){
           if(String(o.woNo||o.wo||"").trim()!==String(num)) return false;
-          if(m.contract&&String(o.contract||"").trim()!==String(m.contract).trim()) return false;
-          if(m.type&&String(o.type||"").trim()!==String(m.type).trim()) return false;
-          if(m.admin&&String(o.admin||"").trim()!==String(m.admin).trim()) return false;
-          if(m.modelYear&&String(o.modelYear||"").trim()!==String(m.modelYear).trim()) return false;
-          return true;
+          /* every value the scan read must equal the order's own value: an order
+             carrying a different type or contract was never read by this scan */
+          var ok=true;
+          Object.keys(m).forEach(function(k){
+            if(k==="__id"||k==="__t") return;
+            var want=String(m[k]===undefined?"":m[k]).trim();
+            if(!want) return;
+            var have=String(o[k]===undefined?"":o[k]).trim();
+            if(have!==want) ok=false;
+          });
+          return ok;
         };
         var cands=wos.filter(fits);
         if(!cands.length) return;
