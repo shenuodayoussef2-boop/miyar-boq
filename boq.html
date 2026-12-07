@@ -4534,6 +4534,72 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
     });
   }catch(e){}
 
+  /* the sidebar keeps its own copy of the order buttons; bind them once at the
+     document level so a click works from any screen, including the review list */
+  try{
+    document.addEventListener("click",function(ev){
+      var el=ev.target;
+      while(el&&el!==document.body){
+        if(el.getAttribute&&el.getAttribute("data-open")){
+          try{
+            cur=el.getAttribute("data-open");
+            VIEW="wo";
+            render();
+            ev.preventDefault();
+          }catch(e){}
+          return;
+        }
+        el=el.parentElement;
+      }
+    },true);
+  }catch(e){}
+
+  /* a total that leaves a measured quantity out must say so where the total is
+     shown, and name the items it could not price */
+  var _liveTotals=liveTotals;
+  liveTotals=function(w){
+    var r=_liveTotals.apply(null,arguments);
+    try{
+      if(!w) return r;
+      var bad=[],noQty=[];
+      (w.items||[]).forEach(function(i){
+        var q=num(i.qty), p=num(i.priceC);
+        if(!String(i.code||"").trim()&&q===null) return;
+        if(q!==null&&q>0&&p===null) bad.push(i);
+        else if((q===null||q<=0)&&String(i.code||"").trim()) noQty.push(i);
+      });
+      var fin=document.getElementById("tFinL");
+      if(fin&&bad.length) fin.textContent="الإجمالي النهائي (غير مكتمل — "+bad.length+" بند بلا سعر)";
+      var tw=document.getElementById("tWarn");
+      if(tw&&(bad.length||noQty.length)){
+        var old=tw.querySelector(".v39unpriced");
+        if(old) old.parentNode.removeChild(old);
+        var box=document.createElement("div");
+        box.className="note v39unpriced";
+        box.style.cssText="background:#fff4e5;border-color:#e8c9a0;color:#7a3e00";
+        var parts=[];
+        if(bad.length) parts.push("<b>بلا سعر (غير محسوب في الإجمالي):</b> "+bad.map(function(i){
+          return esc(String(i.code||""))+(String(i.desc||"").trim()?" — "+esc(String(i.desc).slice(0,40)):"")+" (كمية "+esc(String(i.qty||""))+")";
+        }).join("، "));
+        if(noQty.length) parts.push("<b>بلا كمية (غير محسوب):</b> "+noQty.map(function(i){ return esc(String(i.code||"")) }).join("، "));
+        box.innerHTML=parts.join("<br>")+"<br>الإجمالي المعروض لا يشمل هذه البنود، ولا يُقرأ كإجمالي نهائي.";
+        tw.insertBefore(box,tw.firstChild);
+      }
+    }catch(e){}
+    return r
+  };
+
+  /* a payment with no amount is not a payment of zero: the paid figure becomes
+     unknown until someone types an amount */
+  var _paySum=paySum;
+  paySum=function(w){
+    var s2=_paySum.apply(null,arguments);
+    try{
+      if(s2&&s2.rows>0&&!s2.ok){ s2.paid=null; s2.pct=null; s2.rem=null; s2.unknown=true }
+    }catch(e){}
+    return s2
+  };
+
   var _render=render;
   render=function(){
     var r=_render.apply(null,arguments);
