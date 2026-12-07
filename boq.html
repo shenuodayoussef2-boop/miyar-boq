@@ -3846,6 +3846,10 @@ impAutoApply=function(){
   try{
     var made=(db.wos||[]).length-w0, html;
     if(!s){ html="تم استيراد الملف."; }
+    else if(s.rows&&!s.add&&!s.upd&&(typeof IMPMSG!=="undefined")&&IMPMSG){
+      /* the screen's own importer already said what it did; say the same thing */
+      html="<b>قُرئ الملف «"+esc(v14Last||"")+"»: "+s.rows+" سطرًا.</b><br>"+esc(IMPMSG);
+    }
     else if(s.rows&&!s.add&&!s.upd){
       html="<b>قُرئ الملف «"+esc(v14Last||"")+"»: "+s.rows+" سطرًا، لكنه ليس سجل أوامر عمل.</b><br>"
         +"لم يُطابق أي سطر عمودَي «رقم أمر العمل» و«رمز النوع». "
@@ -4437,6 +4441,9 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
   /* the digits get read a second time by a different model: the Arabic model is
      trained on Arabic text and misreads a 0 as a 6 in these forms, while the
      English model reads the same digits right at every resolution we tested. */
+  function withTimeout(p,ms,label){
+    return Promise.race([p,new Promise(function(_,rej){ setTimeout(function(){ rej(new Error(label||"timeout")) },ms) })]);
+  }
   async function getEngWorker(){
     await init();
     if(engWorker) return engWorker;
@@ -4547,50 +4554,63 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
   /* a value read from a scan says so wherever the screen shows it, not only in
      the import card: the sidebar and the saved work order are marked too */
   var marking=false;
+  function scanMapFor(wo){
+    if(!wo) return null;
+    try{ var all=JSON.parse(localStorage.getItem("v26scan")||"{}"); return all[wo]||null }catch(e){ return null }
+  }
+  function fieldKeyOf(txt){
+    var t=String(txt||"");
+    if(/أمر العمل|رقم الأمر|رقم امر/.test(t)) return "woNo";
+    if(/النوع/.test(t)) return "type";
+    if(/العقد|الاتفاقية/.test(t)) return "contract";
+    if(/المنطقة|الإدارة/.test(t)) return "region";
+    if(/المشرف/.test(t)) return "supervisor";
+    return null;
+  }
+  function addChip(el,after,title){
+    if(!el||el.__v26chip) return;
+    el.__v26chip=1;
+    var chip=document.createElement("span");
+    chip.className="v26chip";
+    chip.textContent="من صورة";
+    chip.title=title||"هذا الحقل مُلئ من صورة ممسوحة، ولم يعتمده أحد بعد";
+    chip.style.cssText="margin-inline-start:6px;font-size:11px;font-weight:700;color:#8a4b00;background:#fff3e0;border:1px solid #e8c9a0;border-radius:6px;padding:0 5px";
+    if(after&&after.parentElement) after.parentElement.insertBefore(chip,after.nextSibling);
+    else el.appendChild(chip);
+  }
+  /* the chip means one thing only: this field was filled from a scan. It is
+     decided from what was kept for this order and this field, never from the
+     text on the screen, so a hand-typed order showing the same number never
+     wears one, and a field edited by hand loses it. */
   function markEverywhere(){
     if(marking) return;
     marking=true;
     try{
-      var vals={};
-      ((X&&X.fields)||[]).forEach(function(f){
-        if(f.src!=="ocr") return;
-        var v=String(f.value||"").trim();
-        if(v.length>=3) vals[v]=f.label||"";
-      });
-      /* after the card is confirmed the fields are gone, so fall back to what was
-         kept for this order, and to the order number shown on the strip */
-      if(!Object.keys(vals).length){
-        var cur=window.__v26scanNow||null;
-        if(!cur){
-          var strip=document.getElementById("ordStrip");
-          var m=strip?String(strip.textContent||"").match(/2\d{8}/):null;
-          if(m){
-            try{ var all=JSON.parse(localStorage.getItem("v26scan")||"{}"); cur=all[m[0]]||null }catch(e){}
-          }
-        }
-        if(cur) Object.keys(cur).forEach(function(k){ var v=String(cur[k]||"").trim(); if(v.length>=3) vals[v]=k });
+      var strip=document.getElementById("ordStrip"), wo=null;
+      if(strip){ var m=String(strip.textContent||"").match(/2\d{8}/); if(m) wo=m[0] }
+      if(!wo&&X&&X.fields){
+        var wf=X.fields.filter(function(f){ return f.key==="woNo" })[0];
+        if(wf&&String(wf.value||"").trim()) wo=String(wf.value).trim();
       }
-      var keys=Object.keys(vals);
-      if(!keys.length){ marking=false; return }
-      var reg={};
-      try{ regRows().forEach(function(r){
-        [r.wo,r.type,r.branch,r.cons,r.contract].forEach(function(v){ v=String(v||"").trim(); if(v) reg[v]=1 });
-      }) }catch(e){}
-      var host=document.getElementById("main")||document.body;
-      var els=host.querySelectorAll("input,textarea,td,span,b,div");
-      for(var i=0;i<els.length;i++){
-        var el=els[i];
-        if(el.classList&&(el.classList.contains("v26chip")||el.classList.contains("v26badge")||el.classList.contains("v16ocr"))) continue;
-        if(el.closest&&el.closest("#xCard")) continue;
-        var v=String((el.tagName==="INPUT"||el.tagName==="TEXTAREA")?(el.value||""):(el.children.length?null:(el.textContent||""))).trim();
-        if(!v||!vals[v]) continue;
-        if(el.__v26marked) continue;
-        el.__v26marked=1;
-        var chip=document.createElement("span");
-        chip.className="v26chip";
-        chip.textContent="من صورة";
-        chip.style.cssText="margin-inline-start:6px;font-size:11px;font-weight:700;color:#8a4b00;background:#fff3e0;border:1px solid #e8c9a0;border-radius:6px;padding:0 5px";
-        if(el.parentElement) el.parentElement.insertBefore(chip,el.nextSibling);
+      var map=scanMapFor(wo);
+      if(!map){ marking=false; return }
+      if(strip){
+        var sis=strip.querySelectorAll(".si");
+        for(var i=0;i<sis.length;i++){
+          var si=sis[i], key=fieldKeyOf(si.textContent);
+          if(!key||!map[key]) continue;
+          var b=si.querySelector("b");
+          var shown=b?String(b.textContent||"").trim():"";
+          if(shown!==String(map[key])) continue;
+          addChip(si,b);
+        }
+      }
+      var idl=document.querySelector("#main .idline");
+      if(idl&&!idl.__v26chip){
+        var t=String(idl.textContent||""), names=[];
+        if(map.type&&t.indexOf(String(map.type))>=0) names.push("النوع");
+        if(map.region&&t.indexOf(String(map.region))>=0) names.push("المنطقة");
+        if(names.length) addChip(idl,null,"من صورة: "+names.join(" و"));
       }
     }catch(e){}
     marking=false;
@@ -4908,7 +4928,7 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         var A=await renderBlob(sc);
         var w=await getWorker();
         var we=null, engFailed=false;
-        try{ we=await getEngWorker() }catch(e){ we=null; engFailed=true }
+        try{ we=await withTimeout(getEngWorker(),45000,"eng-start") }catch(e){ we=null; engFailed=true }
         var got=[];
         async function readWith(wk,img,psm){
           try{ if(psm) await wk.setParameters({tessedit_pageseg_mode:psm}) }catch(e){}
@@ -4957,9 +4977,9 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
           var votes=[];
           try{
             bar("قراءة الصور… صفحة "+imgPages[k]+" — التحقق من الأرقام",{stop:true});
-          try{ votes.push(engVote(engNums(await readWith(we,A.blob,"3")))) }catch(e){}
-          try{ votes.push(engVote(engNums(await readWith(we,A.blob,"11")))) }catch(e){}
-          try{ var Bn=await normalise(A.blob); votes.push(engVote(engNums(await readWith(we,Bn,"6")))) }catch(e){ engFailed=true }
+          try{ votes.push(engVote(engNums(await withTimeout(readWith(we,A.blob,"3"),40000,"eng-1")))) }catch(e){ engFailed=true }
+          try{ votes.push(engVote(engNums(await withTimeout(readWith(we,A.blob,"11"),40000,"eng-2")))) }catch(e){ engFailed=true }
+          try{ var Bn=await normalise(A.blob); votes.push(engVote(engNums(await withTimeout(readWith(we,Bn,"6"),40000,"eng-3")))) }catch(e){ engFailed=true }
           }catch(e){ engFailed=true }
           ["woNo","type","contract"].forEach(function(key){
             var counts={}, first={};
