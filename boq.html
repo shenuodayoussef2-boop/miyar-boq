@@ -3959,7 +3959,7 @@ xHandle=async function(file){
 window.addEventListener("error",function(ev){
   v14tech(ev&&ev.error||ev&&ev.message,"window");
   if(ev&&ev.message&&String(ev.message).indexOf("Script error")===0) return;
-  if(ev&&ev.message&&/Failed to fetch|NetworkError|net::|ERR_/i.test(String(ev.message))) return;
+  if(ev&&ev.message&&/Failed to fetch|Network ?error|net::|ERR_|traineddata|worker|fetch/i.test(String(ev.message))) return;
   var main=Q("#main"); if(!main) return;
   if(Q("#v14fatal")) return;
   main.insertAdjacentHTML("afterbegin",'<div class="card noprint" id="v14fatal" style="background:#fdecea;border:1px solid #e6b5b0;color:#7a1c15;border-radius:10px;padding:10px 14px;margin:0 0 10px;line-height:1.9;font-size:13px">'
@@ -4928,7 +4928,7 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
         var A=await renderBlob(sc);
         var w=await getWorker();
         var we=null, engFailed=false;
-        try{ we=await withTimeout(getEngWorker(),45000,"eng-start") }catch(e){ we=null; engFailed=true }
+        try{ we=await withTimeout(getEngWorker(),25000,"eng-start") }catch(e){ we=null; engFailed=true }
         var got=[];
         async function readWith(wk,img,psm){
           try{ if(psm) await wk.setParameters({tessedit_pageseg_mode:psm}) }catch(e){}
@@ -4977,9 +4977,9 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
           var votes=[];
           try{
             bar("قراءة الصور… صفحة "+imgPages[k]+" — التحقق من الأرقام",{stop:true});
-          try{ votes.push(engVote(engNums(await withTimeout(readWith(we,A.blob,"3"),40000,"eng-1")))) }catch(e){ engFailed=true }
-          try{ votes.push(engVote(engNums(await withTimeout(readWith(we,A.blob,"11"),40000,"eng-2")))) }catch(e){ engFailed=true }
-          try{ var Bn=await normalise(A.blob); votes.push(engVote(engNums(await withTimeout(readWith(we,Bn,"6"),40000,"eng-3")))) }catch(e){ engFailed=true }
+          try{ votes.push(engVote(engNums(await withTimeout(readWith(we,A.blob,"3"),25000,"eng-1")))) }catch(e){ engFailed=true }
+          try{ votes.push(engVote(engNums(await withTimeout(readWith(we,A.blob,"11"),25000,"eng-2")))) }catch(e){ engFailed=true }
+          try{ var Bn=await normalise(A.blob); votes.push(engVote(engNums(await withTimeout(readWith(we,Bn,"6"),25000,"eng-3")))) }catch(e){ engFailed=true }
           }catch(e){ engFailed=true }
           ["woNo","type","contract"].forEach(function(key){
             var counts={}, first={};
