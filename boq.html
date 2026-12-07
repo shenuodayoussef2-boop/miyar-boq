@@ -4540,9 +4540,9 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
     document.addEventListener("click",function(ev){
       var el=ev.target;
       while(el&&el!==document.body){
-        if(el.getAttribute&&el.getAttribute("data-open")){
+        if(el.getAttribute&&(el.getAttribute("data-open")||(el.closest&&el.closest("#list")&&el.getAttribute("data-id")))){
           try{
-            cur=el.getAttribute("data-open");
+            cur=el.getAttribute("data-open")||el.getAttribute("data-id");
             VIEW="wo";
             render();
             ev.preventDefault();
