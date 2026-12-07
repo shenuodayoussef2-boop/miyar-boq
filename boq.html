@@ -4537,6 +4537,38 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
   /* a click can repaint without going through render(): run the same truth pass
      once the click has settled, so the label can never lag behind the data */
   try{
+    ["input","change"].forEach(function(ev){
+      document.addEventListener(ev,function(e){
+        try{
+          var t=e.target;
+          if(!t||!t.getAttribute) return;
+          var f=t.getAttribute("data-f");
+          if(!f) return;
+          if(!/^(type|admin|modelYear|region|contract|woNo|supervisor)$/.test(f)) return;
+          setTimeout(function(){ try{ refreshIdLine() }catch(e){} },0);
+          setTimeout(function(){ try{ refreshIdLine() }catch(e){} },180);
+        }catch(e){}
+      },true);
+    });
+  }catch(e){}
+
+  /* a scan can finish while another screen is open; its card must always appear */
+  var scanSig=null;
+  function surfaceScanCard(){
+    try{
+      if(typeof X==="undefined"||!X) return;
+      if(X.status!=="done"&&X.status!=="error") return;
+      var sig=String(X.status)+"|"+((X.fields||[]).length);
+      if(sig===scanSig) return;
+      if(document.getElementById("xCard")){ scanSig=sig; return }
+      scanSig=sig;
+      VIEW="wo";
+      render();
+    }catch(e){}
+  }
+  try{ setInterval(surfaceScanCard,700) }catch(e){}
+
+  try{
     document.addEventListener("click",function(){
       setTimeout(function(){ try{ migrateScanMaps() }catch(e){}; try{ paintTotalsTruth() }catch(e){} },0);
       setTimeout(function(){ try{ paintTotalsTruth() }catch(e){} },120);
@@ -4615,6 +4647,7 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
     try{ paint() }catch(e){}
     try{ bindTickAll() }catch(e){}
     try{ window.__v26busy=1 }catch(e){}
+    try{ stampPendingScans() }catch(e){}
     try{ markScanned() }catch(e){}
     try{ migrateScanMaps() }catch(e){}
     try{ paintTotalsTruth() }catch(e){}
@@ -4675,14 +4708,57 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
       wos.forEach(function(w){
         var n=String(w.woNo||w.wo||"").trim();
         if(!n||!w.id||all["id:"+w.id]) return;
-        if(byNum[n]!==1) return;
         var m=all[n];
         if(!m) return;
         if(m.__id&&String(m.__id)!==String(w.id)) return;
+        /* a shared number is not enough to identify the order: require the rest of
+           the identity to match too, and only when exactly one order matches */
+        var cands=wos.filter(function(o){
+          return String(o.woNo||o.wo||"").trim()===n
+            && String(o.contract||"").trim()===String(w.contract||"").trim()
+            && String(o.type||"").trim()===String(w.type||"").trim()
+            && String(o.admin||"").trim()===String(w.admin||"").trim()
+            && String(o.modelYear||"").trim()===String(w.modelYear||"").trim();
+        });
+        if(cands.length!==1) return;
         var c={};
         for(var k in m){ if(k!=="__id") c[k]=m[k] }
         c.__id=String(w.id);
         all["id:"+w.id]=c;
+        changed=true;
+      });
+      if(changed) localStorage.setItem("v26scan",JSON.stringify(all));
+    }catch(e){}
+  }
+  function stampPendingScans(){
+    try{
+      var all=JSON.parse(localStorage.getItem("v26scan")||"{}"), changed=false;
+      var wos=(typeof db!=="undefined"&&db&&db.wos)||[];
+      var curId=null; try{ curId=(typeof cur!=="undefined"&&cur)||null }catch(e){}
+      Object.keys(all).forEach(function(k){
+        if(k.indexOf("pending:")!==0) return;
+        var num=k.slice(8), m=all[k];
+        if(!m) { delete all[k]; changed=true; return }
+        if(m.__t&&(Date.now()-m.__t)>600000){ delete all[k]; changed=true; return }
+        var fits=function(o){
+          if(String(o.woNo||o.wo||"").trim()!==String(num)) return false;
+          if(m.contract&&String(o.contract||"").trim()!==String(m.contract).trim()) return false;
+          if(m.type&&String(o.type||"").trim()!==String(m.type).trim()) return false;
+          if(m.admin&&String(o.admin||"").trim()!==String(m.admin).trim()) return false;
+          if(m.modelYear&&String(o.modelYear||"").trim()!==String(m.modelYear).trim()) return false;
+          return true;
+        };
+        var cands=wos.filter(fits);
+        if(!cands.length) return;
+        var pick=null;
+        if(curId){ pick=cands.filter(function(o){ return o.id===curId })[0]||null }
+        if(!pick&&cands.length===1) pick=cands[0];
+        if(!pick) return;                     /* still ambiguous: leave it pending */
+        var c={};
+        for(var kk in m){ if(kk!=="__t") c[kk]=m[kk] }
+        c.__id=String(pick.id);
+        all["id:"+pick.id]=c;
+        delete all[k];
         changed=true;
       });
       if(changed) localStorage.setItem("v26scan",JSON.stringify(all));
@@ -4805,6 +4881,42 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
      decided from what was kept for this order and this field, never from the
      text on the screen, so a hand-typed order showing the same number never
      wears one, and a field edited by hand loses it. */
+  /* the app builds the identity line once and never updates it, so an edit made on
+     the card leaves the line showing the old values until something else repaints */
+  function refreshIdLine(){
+    try{
+      var idl=document.querySelector("#main .idline");
+      if(!idl) return;
+      var w=woNow(); if(!w) return;
+      var parts=[w.type,w.admin,w.modelYear,w.region].map(function(x){ return String(x||"").trim() }).filter(Boolean);
+      var txt=parts.length?parts.map(function(x){ return esc(x) }).join(" · "):"بيانات الأمر ناقصة";
+      var bEl=idl.querySelector("b");
+      if(bEl){
+        if(bEl.innerHTML!==txt) bEl.innerHTML=txt;
+      }else{
+        if(idl.innerHTML!==txt) idl.innerHTML=txt;
+      }
+      var map=scanMapFor(null,w.id);
+      var have=idl.querySelector(".v26chip");
+      if(map){
+        var shown=parts.join(" "), names=[];
+        if(map.type&&shown.indexOf(String(map.type))>=0) names.push("النوع");
+        if(map.admin&&shown.indexOf(String(map.admin))>=0) names.push("الإدارة");
+        if(map.modelYear&&shown.indexOf(String(map.modelYear))>=0) names.push("سنة النموذج");
+        if(map.region&&shown.indexOf(String(map.region))>=0) names.push("المنطقة");
+        if(names.length){
+          if(have) have.title="من صورة: "+names.join(" و");
+          else addChip(idl,null,"من صورة: "+names.join(" و"));
+        }else if(have){
+          try{ have.parentNode.removeChild(have) }catch(e){}
+          idl.__v26chip=0;
+        }
+      }else if(have){
+        try{ have.parentNode.removeChild(have) }catch(e){}
+        idl.__v26chip=0;
+      }
+    }catch(e){}
+  }
   function markSideEntries(){
     try{
       var entries=document.querySelectorAll("#list .wo");
@@ -4855,6 +4967,9 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
       }
       var idl=document.querySelector("#main .idline");
       if(idl){
+        try{ refreshIdLine() }catch(e){}
+      }
+      if(false){
         /* the app only builds this line inside render() and then leaves it alone,
            so a region edited from another screen leaves the old name here */
         try{
@@ -5084,9 +5199,13 @@ try{ window.v15summary=v15summary; window.v15paintSum=v15paintSum; window.v15bin
       if(woKey&&Object.keys(map).length){
         var st={};
         try{ st=JSON.parse(localStorage.getItem("v26scan")||"{}") }catch(e){ st={} }
-        map.__id=(by&&by.id)||"";
-        st[woKey]=map;
-        if(by&&by.id) st["id:"+by.id]=map;
+        var oid=(by&&by.id)||"";
+        map.__id=oid;
+        map.__t=Date.now();
+        /* at read time no order exists yet, so the map waits for the order the scan
+           is applied to and is then stamped with that order's own id */
+        if(oid) st["id:"+oid]=map;
+        else st["pending:"+woKey]=map;
         localStorage.setItem("v26scan",JSON.stringify(st));
       }
     }catch(e){}
